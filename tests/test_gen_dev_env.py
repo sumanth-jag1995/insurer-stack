@@ -285,3 +285,59 @@ def test_base_realm_and_env_hold_only_stack_entries():
         "COMMS_CLIENT_SECRET",
         "DEV_TESTER_CLIENT_SECRET",
     ]
+
+
+def _project(tmp_path, monkeypatch, env_text, client):
+    """Fake stack plus a project env, a clients file and an existing realm file."""
+    gen = _fake_root(tmp_path, monkeypatch)
+    out = tmp_path / "project.env"
+    out.write_bytes(env_text.encode())
+    realm = tmp_path / "infra/keycloak/generated/toolgate-realm.json"
+    realm.parent.mkdir()
+    realm.write_bytes(b"old realm\n")
+    clients = _clients_file(tmp_path, [client])
+    argv = ["--add-missing", "--extra-clients", str(clients), "--env-out", str(out)]
+    return gen, argv, out, realm
+
+
+def _assert_rejected(gen, argv, out, realm, capsys, value):
+    before = out.read_bytes(), realm.read_bytes()
+    with pytest.raises(ValueError) as err:
+        gen.main(argv)
+    assert (out.read_bytes(), realm.read_bytes()) == before
+    assert value not in str(err.value)
+    assert value not in capsys.readouterr().out
+    return str(err.value)
+
+
+@pytest.mark.parametrize(
+    "value",
+    ['"quoted-dummy"', "'quoted-dummy'", "back\\slash-dummy", "spaced dummy # note"],
+    ids=["double-quoted", "single-quoted", "backslash", "space-and-hash"],
+)
+def test_main_rejects_unsafe_realm_value(tmp_path, monkeypatch, capsys, value):
+    client = {"clientId": "mine", "secret": "${S}"}
+    project = _project(tmp_path, monkeypatch, f"S={value}\n", client)
+    message = _assert_rejected(*project, capsys, value)
+    assert message.startswith("S:") and "unquoted" in message
+    assert "dummy" not in message
+
+
+def test_main_rejects_placeholder_client_id_resolving_to_base_id(
+    tmp_path, monkeypatch, capsys
+):
+    client = {"clientId": "${S}"}
+    project = _project(tmp_path, monkeypatch, "S=base\n", client)
+    message = _assert_rejected(*project, capsys, "base")
+    assert "${S}" in message
+
+
+def test_main_allows_unsafe_value_the_realm_does_not_use(tmp_path, monkeypatch):
+    client = {"clientId": "mine"}
+    gen, argv, out, realm = _project(
+        tmp_path, monkeypatch, 'UNUSED="a b # c\\d"\n', client
+    )
+    gen.main(argv)
+    assert out.read_text().splitlines()[0] == 'UNUSED="a b # c\\d"'
+    ids = [c["clientId"] for c in json.loads(realm.read_text())["clients"]]
+    assert ids == ["base", "mine"]

@@ -71,7 +71,8 @@ Without it, the script refuses to replace an existing env file.
 The realm is always written to `infra/keycloak/generated/toolgate-realm.json` in the stack.
 
 The clients file is a JSON list of Keycloak client objects. Each needs a unique `clientId`.
-A `${KEY}` in it is replaced with the value of that key from the env file:
+A `${KEY}` in it is replaced with the value of that key from the env file.
+Such a value must be unquoted and use only `A-Z a-z 0-9 . _ ~ + / = -`:
 
 ```json
 [

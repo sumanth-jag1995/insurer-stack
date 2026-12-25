@@ -22,6 +22,8 @@ from typing import Any
 
 PLACEHOLDER = "change-me"
 _UNRESOLVED = re.compile(r"\$\{[^}]*\}")
+# Safe to paste into JSON, and read the same way by Keycloak and Compose.
+_REALM_VALUE = re.compile(r"[A-Za-z0-9._~+/=-]+")
 _ROOT = Path(__file__).resolve().parent.parent
 
 
@@ -132,24 +134,37 @@ def load_extra_clients(path: Path) -> list[dict[str, Any]]:
     return data
 
 
+def _client_ids(realm_text: str) -> list[str]:
+    return [c["clientId"] for c in json.loads(realm_text).get("clients", [])]
+
+
 def _realm_text(
     template: Path, env: dict[str, str], extra_clients: Sequence[dict[str, Any]]
 ) -> str:
     text = template.read_text()
     if extra_clients:
         realm = json.loads(text)
-        ids = {client["clientId"] for client in realm["clients"]}
-        for client in extra_clients:
-            if client["clientId"] in ids:
-                raise ValueError(f"client {client['clientId']!r} is already defined")
-            ids.add(client["clientId"])
         realm["clients"].extend(extra_clients)
         text = json.dumps(realm, indent=2) + "\n"
+    written_ids = _client_ids(text)  # as written, so errors show no env value
     for key, value in env.items():
-        text = text.replace("${" + key + "}", value)
+        placeholder = "${" + key + "}"
+        if placeholder not in text:
+            continue
+        if not _REALM_VALUE.fullmatch(value):
+            raise ValueError(
+                f"{key}: the realm uses this value, so it must be unquoted and use "
+                "only the characters A-Z a-z 0-9 . _ ~ + / = -"
+            )
+        text = text.replace(placeholder, value)
     left = _UNRESOLVED.findall(text)
     if left:
         raise ValueError(f"unresolved placeholders: {sorted(set(left))}")
+    seen: set[str] = set()
+    for written, client_id in zip(written_ids, _client_ids(text), strict=True):
+        if client_id in seen:
+            raise ValueError(f"client {written!r} is already defined")
+        seen.add(client_id)
     return text
 
 
