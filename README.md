@@ -16,7 +16,7 @@ Docker Compose runs these. All ports listen on `127.0.0.1` only.
 | `mock-api` | 8000 | Mock insurer API |
 | `core-read` | 8101 | MCP tools that read members, policies, claims and payments |
 | `core-write` | 8102 | MCP tools that change claims and members |
-| `comms` | 8103 | MCP tools for member messages |
+| `comms` | 8103 | MCP tools for member messages and callbacks |
 
 `mock-api` resets and reseeds the database every time it starts.
 
@@ -42,6 +42,56 @@ uv run python scripts/smoke_a.py
 
 `gen_dev_env.py` writes local secrets to `.env` and the Keycloak realm to `infra/keycloak/generated/`.
 Git ignores both. `smoke_a.py` checks the three MCP servers from end to end.
+
+## Project logins
+
+A project that shares this stack can add its own env keys and Keycloak clients
+without editing this repo. It clones the stack into its own `.stack/` folder,
+and from the project root runs:
+
+```bash
+uv run --directory .stack python scripts/gen_dev_env.py --add-missing \
+  --extra-env-example "$PWD/stack.env.example" \
+  --extra-clients "$PWD/stack.clients.json" \
+  --env-out "$PWD/.env"
+docker compose --env-file .env -f .stack/infra/docker-compose.yml up -d --build
+```
+
+The two input file names are examples. Relative paths given to the flags resolve against
+the current directory, and `uv run --directory` changes it, so the command above passes full paths.
+
+| Flag | What it does |
+|---|---|
+| `--extra-env-example PATH` | Merges the project's example file after `.env.example`. A key may be defined in only one of the two. `change-me` values get fresh random secrets |
+| `--extra-clients PATH` | Adds the project's Keycloak clients to the realm |
+| `--env-out PATH` | Writes the env file there instead of `.env` in the stack root |
+
+With `--add-missing`, keys already in the env file keep their values and only new keys are appended.
+Without it, the script refuses to replace an existing env file.
+The realm is always written to `infra/keycloak/generated/toolgate-realm.json` in the stack.
+
+The clients file is a JSON list of Keycloak client objects. Each needs a unique `clientId`.
+A `${KEY}` in it is replaced with the value of that key from the env file:
+
+```json
+[
+  {
+    "clientId": "my-agent",
+    "secret": "${MY_AGENT_CLIENT_SECRET}",
+    "publicClient": false,
+    "serviceAccountsEnabled": true,
+    "standardFlowEnabled": false,
+    "fullScopeAllowed": false,
+    "defaultClientScopes": []
+  }
+]
+```
+
+Base ids (`core-read`, `core-write`, `comms`, `dev-tester`) can't be redefined.
+New scopes aren't supported in v0.1.
+If any input is wrong, the script writes nothing.
+Keycloak imports the realm only when it creates it, so recreate the `keycloak` container
+after you change the clients.
 
 ## Who uses it
 

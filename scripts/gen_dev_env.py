@@ -6,12 +6,19 @@
 ``--add-missing`` keeps every existing line of ``.env`` untouched and appends
 only the keys that ``.env.example`` gained since, with fresh random values for
 placeholders. Secret values are never printed.
+
+A project that shares this stack adds its own logins with
+``--extra-env-example``, ``--extra-clients`` and ``--env-out`` (see the README).
+Every input is checked before anything is written.
 """
 
 import argparse
+import json
 import re
 import secrets
+from collections.abc import Sequence
 from pathlib import Path
+from typing import Any
 
 PLACEHOLDER = "change-me"
 _UNRESOLVED = re.compile(r"\$\{[^}]*\}")
@@ -33,54 +40,131 @@ def _fill(value: str) -> str:
 
 
 def generate_env(
-    example: Path, out: Path, *, overwrite: bool = False, add_missing: bool = False
+    example: Path | Sequence[Path],
+    out: Path,
+    *,
+    overwrite: bool = False,
+    add_missing: bool = False,
 ) -> dict[str, str]:
+    env, text = _plan_env(example, out, overwrite=overwrite, add_missing=add_missing)
+    if text is not None:
+        out.write_text(text)
+    return env
+
+
+def _example_lines(examples: Sequence[Path]) -> list[str]:
+    """Lines of all example files, in order. A key may belong to one file only."""
+    lines: list[str] = []
+    seen: set[str] = set()
+    for example in examples:
+        text = example.read_text()
+        keys = set(_pairs(text))
+        if seen & keys:
+            raise ValueError(
+                f"{example}: keys already defined by an earlier example file: "
+                f"{sorted(seen & keys)}"
+            )
+        seen |= keys
+        lines.extend(text.splitlines())
+    return lines
+
+
+def _plan_env(
+    example: Path | Sequence[Path],
+    out: Path,
+    *,
+    overwrite: bool = False,
+    add_missing: bool = False,
+) -> tuple[dict[str, str], str | None]:
+    """Return the env and the new text of ``out`` (None: leave it). Writes nothing."""
     if overwrite and add_missing:
         raise ValueError("overwrite and add_missing are mutually exclusive")
-    if out.exists() and add_missing:
-        return _add_missing(example, out)
-    if out.exists() and not overwrite:
+    examples = [example] if isinstance(example, Path) else list(example)
+    if out.exists() and not (overwrite or add_missing):
         raise FileExistsError(f"{out} already exists; pass overwrite=True to replace")
+    lines = _example_lines(examples)
+    if out.exists() and add_missing:
+        return _add_missing(lines, out.read_text())
     env: dict[str, str] = {}
-    lines: list[str] = []
-    for line in example.read_text().splitlines():
+    new_lines: list[str] = []
+    for line in lines:
         if not line.strip() or line.lstrip().startswith("#") or "=" not in line:
-            lines.append(line)
+            new_lines.append(line)
             continue
         key, _, value = line.partition("=")
         value = _fill(value)
         env[key] = value
-        lines.append(f"{key}={value}")
-    out.write_text("\n".join(lines) + "\n")
-    return env
+        new_lines.append(f"{key}={value}")
+    return env, "\n".join(new_lines) + "\n"
 
 
-def _add_missing(example: Path, out: Path) -> dict[str, str]:
-    existing_text = out.read_text()
+def _add_missing(
+    lines: list[str], existing_text: str
+) -> tuple[dict[str, str], str | None]:
     env = _pairs(existing_text)
     new_lines: list[str] = []
-    for key, value in _pairs(example.read_text()).items():
+    for key, value in _pairs("\n".join(lines)).items():
         if key in env:
             continue
         env[key] = _fill(value)
         new_lines.append(f"{key}={env[key]}")
-    if new_lines:
-        prefix = existing_text
-        if prefix and not prefix.endswith("\n"):
-            prefix += "\n"
-        out.write_text(prefix + "\n".join(new_lines) + "\n")
-    return env
+    if not new_lines:
+        return env, None
+    prefix = existing_text
+    if prefix and not prefix.endswith("\n"):
+        prefix += "\n"
+    return env, prefix + "\n".join(new_lines) + "\n"
 
 
-def render_realm(template: Path, out: Path, env: dict[str, str]) -> None:
+def load_extra_clients(path: Path) -> list[dict[str, Any]]:
+    """Read a JSON list of Keycloak client objects, each with a unique clientId."""
+    data = json.loads(path.read_text(encoding="utf-8-sig"))
+    if not isinstance(data, list):
+        raise ValueError(f"{path}: expected a JSON list of client objects")  # noqa: TRY004
+    seen: set[str] = set()
+    for client in data:
+        client_id = client.get("clientId") if isinstance(client, dict) else None
+        if not isinstance(client_id, str) or not client_id:
+            raise ValueError(f"{path}: every client must be an object with a clientId")
+        if client_id in seen:
+            raise ValueError(f"{path}: duplicate clientId {client_id!r}")
+        seen.add(client_id)
+    return data
+
+
+def _realm_text(
+    template: Path, env: dict[str, str], extra_clients: Sequence[dict[str, Any]]
+) -> str:
     text = template.read_text()
+    if extra_clients:
+        realm = json.loads(text)
+        ids = {client["clientId"] for client in realm["clients"]}
+        for client in extra_clients:
+            if client["clientId"] in ids:
+                raise ValueError(f"client {client['clientId']!r} is already defined")
+            ids.add(client["clientId"])
+        realm["clients"].extend(extra_clients)
+        text = json.dumps(realm, indent=2) + "\n"
     for key, value in env.items():
         text = text.replace("${" + key + "}", value)
     left = _UNRESOLVED.findall(text)
     if left:
         raise ValueError(f"unresolved placeholders: {sorted(set(left))}")
+    return text
+
+
+def _write_realm(out: Path, text: str) -> None:
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(text)
+
+
+def render_realm(
+    template: Path,
+    out: Path,
+    env: dict[str, str],
+    extra_clients: Sequence[dict[str, Any]] = (),
+) -> None:
+    _write_realm(out, _realm_text(template, env, extra_clients))
 
 
 def main(argv: list[str] | None = None) -> None:
@@ -88,18 +172,44 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument(
         "--add-missing",
         action="store_true",
-        help="keep an existing .env and append only keys new in .env.example",
+        help="keep an existing .env and append only keys new in the example files",
+    )
+    parser.add_argument(
+        "--extra-env-example",
+        type=Path,
+        metavar="PATH",
+        help="a project's own example file, merged after .env.example",
+    )
+    parser.add_argument(
+        "--extra-clients",
+        type=Path,
+        metavar="PATH",
+        help="JSON list of a project's own Keycloak clients",
+    )
+    parser.add_argument(
+        "--env-out",
+        type=Path,
+        metavar="PATH",
+        help="env file to write (default: .env in the stack root)",
     )
     args = parser.parse_args(argv)
-    env = generate_env(
-        _ROOT / ".env.example", _ROOT / ".env", add_missing=args.add_missing
+    examples = [_ROOT / ".env.example"]
+    if args.extra_env_example is not None:
+        examples.append(args.extra_env_example)
+    env_out = _ROOT / ".env" if args.env_out is None else args.env_out
+    extra_clients = (
+        [] if args.extra_clients is None else load_extra_clients(args.extra_clients)
     )
-    render_realm(
-        _ROOT / "infra" / "keycloak" / "toolgate-realm.template.json",
-        _ROOT / "infra" / "keycloak" / "generated" / "toolgate-realm.json",
-        env,
+    keycloak = _ROOT / "infra" / "keycloak"
+    realm_out = keycloak / "generated" / "toolgate-realm.json"
+    env, env_text = _plan_env(examples, env_out, add_missing=args.add_missing)
+    realm_text = _realm_text(
+        keycloak / "toolgate-realm.template.json", env, extra_clients
     )
-    print("wrote .env and infra/keycloak/generated/toolgate-realm.json")
+    if env_text is not None:
+        env_out.write_text(env_text)
+    _write_realm(realm_out, realm_text)
+    print(f"wrote {env_out.name} and {realm_out.relative_to(_ROOT).as_posix()}")
 
 
 if __name__ == "__main__":

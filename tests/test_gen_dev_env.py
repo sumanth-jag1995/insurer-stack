@@ -3,7 +3,7 @@ from pathlib import Path
 
 import pytest
 
-from scripts.gen_dev_env import generate_env, render_realm
+from scripts.gen_dev_env import generate_env, load_extra_clients, render_realm
 
 ROOT = Path(__file__).resolve().parent.parent
 TEMPLATE = ROOT / "infra" / "keycloak" / "toolgate-realm.template.json"
@@ -77,75 +77,6 @@ def test_committed_template_client_default_scopes_are_exact():
     assert got["comms"] == {"comms:write"}
 
 
-GATEWAY_CLIENTS = ("servicing", "claims-intake", "fraud-triage", "toolgate-gateway")
-
-
-def _clients() -> dict[str, dict]:
-    data = json.loads(TEMPLATE.read_text())
-    return {c["clientId"]: c for c in data["clients"]}
-
-
-def _audiences(client: dict) -> set[str]:
-    return {
-        m["config"]["included.custom.audience"]
-        for m in client.get("protocolMappers", [])
-        if m["protocolMapper"] == "oidc-audience-mapper"
-    }
-
-
-def test_committed_template_gateway_clients_have_no_scopes():
-    clients = _clients()
-    for cid in GATEWAY_CLIENTS:
-        c = clients[cid]
-        assert c["defaultClientScopes"] == [], cid
-        assert c["optionalClientScopes"] == [], cid
-        assert c["fullScopeAllowed"] is False, cid
-        assert c["publicClient"] is False, cid
-        assert c["serviceAccountsEnabled"] is True, cid
-        assert c["standardFlowEnabled"] is False, cid
-        assert c["directAccessGrantsEnabled"] is False, cid
-        assert c["implicitFlowEnabled"] is False, cid
-
-
-def test_committed_template_gateway_client_audiences():
-    clients = _clients()
-    for cid in ("servicing", "claims-intake", "fraud-triage"):
-        assert _audiences(clients[cid]) == {"toolgate-gateway"}, cid
-    assert _audiences(clients["toolgate-gateway"]) == {
-        "core-read",
-        "core-write",
-        "comms",
-    }
-
-
-def test_committed_template_gateway_client_secrets_are_placeholders():
-    clients = _clients()
-    expected = {
-        "servicing": "${SERVICING_CLIENT_SECRET}",
-        "claims-intake": "${CLAIMS_INTAKE_CLIENT_SECRET}",
-        "fraud-triage": "${FRAUD_TRIAGE_CLIENT_SECRET}",
-        "toolgate-gateway": "${GATEWAY_CLIENT_SECRET}",
-    }
-    assert {cid: clients[cid]["secret"] for cid in expected} == expected
-
-
-def test_env_example_has_gateway_keys_as_placeholders():
-    pairs = dict(
-        line.split("=", 1)
-        for line in (ROOT / ".env.example").read_text().splitlines()
-        if "=" in line and not line.startswith("#")
-    )
-    for key in (
-        "SERVICING_CLIENT_SECRET",
-        "CLAIMS_INTAKE_CLIENT_SECRET",
-        "FRAUD_TRIAGE_CLIENT_SECRET",
-        "GATEWAY_CLIENT_SECRET",
-        "GATEWAY_DB_PASSWORD",
-        "AUDIT_HMAC_KEY",
-    ):
-        assert pairs.get(key) == "change-me", key
-
-
 def test_generate_env_add_missing_keeps_existing_and_appends_new(tmp_path):
     ex = tmp_path / ".env.example"
     ex.write_text("A=change-me\nB=change-me\nC=fixed\n")
@@ -208,3 +139,149 @@ def test_main_add_missing_flag_keeps_existing_env(tmp_path, monkeypatch, capsys)
     )
     assert rendered == {"a": "keep-a", "b": env["B"]}
     assert env["B"] not in capsys.readouterr().out
+
+
+def _clients_file(tmp_path, data):
+    p = tmp_path / "clients.json"
+    p.write_text(json.dumps(data))
+    return p
+
+
+def test_generate_env_merges_examples_in_order(tmp_path):
+    a, b = tmp_path / "a", tmp_path / "b"
+    a.write_text("A=change-me\n")
+    b.write_text("B=fixed\n")
+    env = generate_env([a, b], tmp_path / ".env")
+    assert list(env) == ["A", "B"] and env["B"] == "fixed"
+
+
+def test_generate_env_duplicate_key_across_examples_is_an_error(tmp_path):
+    a, b = tmp_path / "a", tmp_path / "b"
+    a.write_text("A=change-me\n")
+    b.write_text("A=other\n")
+    with pytest.raises(ValueError, match="A"):
+        generate_env([a, b], tmp_path / ".env")
+    assert not (tmp_path / ".env").exists()
+
+
+def test_render_realm_appends_extra_clients(tmp_path):
+    t = tmp_path / "t.json"
+    t.write_text('{"clients": [{"clientId": "base"}]}')
+    extra = load_extra_clients(
+        _clients_file(tmp_path, [{"clientId": "mine", "secret": "${S}"}])
+    )
+    render_realm(t, tmp_path / "o.json", {"S": "abc"}, extra)
+    assert json.loads((tmp_path / "o.json").read_text())["clients"] == [
+        {"clientId": "base"},
+        {"clientId": "mine", "secret": "abc"},
+    ]
+
+
+def test_render_realm_rejects_client_already_in_base(tmp_path):
+    t = tmp_path / "t.json"
+    t.write_text('{"clients": [{"clientId": "base"}]}')
+    with pytest.raises(ValueError, match="base"):
+        render_realm(t, tmp_path / "o.json", {}, [{"clientId": "base"}])
+    assert not (tmp_path / "o.json").exists()
+
+
+@pytest.mark.parametrize(
+    "data", [{"clientId": "x"}, [{"name": "x"}], ["x"], [{"clientId": "x"}] * 2]
+)
+def test_load_extra_clients_rejects_bad_files(tmp_path, data):
+    with pytest.raises(ValueError):
+        load_extra_clients(_clients_file(tmp_path, data))
+
+
+def _fake_root(tmp_path, monkeypatch):
+    import scripts.gen_dev_env as gen
+
+    (tmp_path / "infra" / "keycloak").mkdir(parents=True)
+    (tmp_path / "infra" / "keycloak" / "toolgate-realm.template.json").write_text(
+        '{"a": "${A}", "clients": [{"clientId": "base"}]}'
+    )
+    (tmp_path / ".env.example").write_text("A=change-me\n")
+    monkeypatch.setattr(gen, "_ROOT", tmp_path)
+    return gen
+
+
+def test_main_with_bad_clients_writes_nothing(tmp_path, monkeypatch):
+    gen = _fake_root(tmp_path, monkeypatch)
+    bad = _clients_file(tmp_path, [{"name": "x"}])
+    out = tmp_path / "project.env"
+    with pytest.raises(ValueError):
+        gen.main(["--extra-clients", str(bad), "--env-out", str(out)])
+    assert not out.exists()
+    assert not (tmp_path / "infra/keycloak/generated").exists()
+
+
+@pytest.mark.parametrize(
+    "client", [{"clientId": "base"}, {"clientId": "mine", "secret": "${NOPE}"}]
+)
+def test_main_render_error_leaves_env_and_realm_untouched(
+    tmp_path, monkeypatch, client
+):
+    gen = _fake_root(tmp_path, monkeypatch)
+    (tmp_path / ".env.example").write_text("A=change-me\nB=change-me\n")
+    out = tmp_path / "project.env"
+    out.write_text("A=keep\n")
+    realm = tmp_path / "infra/keycloak/generated/toolgate-realm.json"
+    realm.parent.mkdir()
+    realm.write_text("old")
+    clients = _clients_file(tmp_path, [client])
+    with pytest.raises(ValueError):
+        gen.main(
+            ["--add-missing", "--extra-clients", str(clients), "--env-out", str(out)]
+        )
+    assert out.read_text() == "A=keep\n" and realm.read_text() == "old"
+
+
+def test_main_extra_inputs_keep_existing_project_env(tmp_path, monkeypatch, capsys):
+    gen = _fake_root(tmp_path, monkeypatch)
+    ex = tmp_path / "project.env.example"
+    ex.write_text("MINE=change-me\nNEW=change-me\n")
+    out = tmp_path / "project.env"
+    out.write_text("MINE=keep\n")
+    gen.main(["--add-missing", "--extra-env-example", str(ex), "--env-out", str(out)])
+    lines = out.read_text().splitlines()
+    assert lines[0] == "MINE=keep"
+    assert any(x.startswith("NEW=") for x in lines)
+    assert "keep" not in capsys.readouterr().out
+    assert not (tmp_path / ".env").exists()
+
+
+def test_main_resolves_relative_paths_against_cwd(tmp_path, monkeypatch):
+    gen = _fake_root(tmp_path / "stack", monkeypatch)
+    project = tmp_path / "project"
+    project.mkdir()
+    (project / "extra.example").write_text("S=change-me\n")
+    _clients_file(project, [{"clientId": "mine", "secret": "${S}"}])
+    monkeypatch.chdir(project)
+    gen.main(
+        [
+            "--extra-env-example",
+            "extra.example",
+            "--extra-clients",
+            "clients.json",
+            "--env-out",
+            ".env",
+        ]
+    )
+    assert (project / ".env").exists()
+    realm = tmp_path / "stack/infra/keycloak/generated/toolgate-realm.json"
+    ids = [c["clientId"] for c in json.loads(realm.read_text())["clients"]]
+    assert ids == ["base", "mine"]
+
+
+def test_base_realm_and_env_hold_only_stack_entries():
+    ids = {c["clientId"] for c in json.loads(TEMPLATE.read_text())["clients"]}
+    assert ids == {"core-read", "core-write", "comms", "dev-tester"}
+    keys = [x.split("=")[0] for x in (ROOT / ".env.example").read_text().split()]
+    assert keys == [
+        "POSTGRES_PASSWORD",
+        "KEYCLOAK_ADMIN_PASSWORD",
+        "CORE_READ_CLIENT_SECRET",
+        "CORE_WRITE_CLIENT_SECRET",
+        "COMMS_CLIENT_SECRET",
+        "DEV_TESTER_CLIENT_SECRET",
+    ]
