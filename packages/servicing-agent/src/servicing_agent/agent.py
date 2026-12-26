@@ -11,7 +11,9 @@ the provider's coarse ``finish_reason`` label for the last model response
 from __future__ import annotations
 
 import warnings
+from collections.abc import Callable
 from dataclasses import dataclass
+from functools import cached_property
 from typing import TYPE_CHECKING, Any, Literal
 
 from langchain_core.callbacks import AsyncCallbackHandler
@@ -121,8 +123,13 @@ class ServicingAgent:
     ) -> None:
         if max_steps < 1:
             raise ValueError("max_steps must be at least 1")
+        self._chat_model = chat_model
         self._toolkit = toolkit
         self._max_steps = max_steps
+        self._system_prompt = system_prompt
+        self._graph = self._build_graph(chat_model)
+
+    def _build_graph(self, model: BaseChatModel | Callable[..., Any]) -> Any:
         from langgraph.prebuilt import ToolNode, create_react_agent
 
         with warnings.catch_warnings():
@@ -131,11 +138,23 @@ class ServicingAgent:
             warnings.filterwarnings(
                 "ignore", message=r".*create_react_agent has been moved.*"
             )
-            self._graph = create_react_agent(
-                chat_model,
-                ToolNode(toolkit.tools, handle_tool_errors=True),
-                prompt=system_prompt,
+            return create_react_agent(
+                model,
+                ToolNode(self._toolkit.tools, handle_tool_errors=True),
+                prompt=self._system_prompt,
             )
+
+    @cached_property
+    def _conversation_graph(self) -> Any:
+        """The graph of :meth:`run`, except that every tool call of a model
+        message has its own ID before LangGraph sees the message."""
+        from servicing_agent.conversation import UniqueCallIds  # it imports us
+
+        tools = self._toolkit.tools
+        model = self._chat_model.bind_tools(tools) if tools else self._chat_model
+        step = model | UniqueCallIds()
+        # A function, because LangGraph can't bind tools to a sequence itself.
+        return self._build_graph(lambda _state, _runtime: step)
 
     def start_conversation(
         self, *, on_tool_call: ToolCallHook | None = None
@@ -146,7 +165,7 @@ class ServicingAgent:
         from servicing_agent.conversation import Conversation  # it imports us
 
         return Conversation(
-            self._graph,
+            self._conversation_graph,
             self._toolkit,
             max_steps=self._max_steps,
             on_tool_call=on_tool_call,
