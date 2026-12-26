@@ -15,7 +15,7 @@ from mock_enterprise.models import (
     Policy,
     PolicyBilling,
 )
-from sqlalchemy import func, select
+from sqlalchemy import func, select, text, update
 
 TODAY = date(2026, 1, 15)
 PREMIUM = 480_00
@@ -695,3 +695,46 @@ async def test_two_cancellations_at_once_one_wins(client, headers, session, add_
     loser = a if a.status_code == 422 else b
     assert loser.json() == {"detail": "policy is already cancelled"}
     assert (await state(session, n))[0] == 1
+
+
+async def _wait_until_blocked(session):
+    """Return once another transaction is waiting for a lock."""
+    waiting = text("SELECT count(*) FROM pg_locks WHERE NOT granted")
+    async with asyncio.timeout(10):
+        while not await session.scalar(waiting):
+            await asyncio.sleep(0.01)
+
+
+@pytest.mark.parametrize("who", ["member", "dependant"])
+async def test_overlapping_address_changes_do_not_mix(
+    client, headers, session, add_policy, who
+):
+    n = await add_policy(dependants=[("child", date(2015, 4, 1))])
+    model = Member if who == "member" else Dependant
+    row_id = f"M-{n}" if who == "member" else f"D-{n}"
+    key = model.member_id if who == "member" else model.dependant_id
+
+    # The first change is written but not committed when the second arrives.
+    await session.execute(
+        update(model)
+        .where(key == row_id)
+        .values(address_line="FIRST", postcode="AA1 1AA")
+    )
+    second = asyncio.create_task(
+        change_address(
+            client,
+            headers,
+            n,
+            dependant_id=None if who == "member" else row_id,
+            address_line="SECOND",
+            postcode=POSTCODE,
+        )
+    )
+    await _wait_until_blocked(session)
+    await session.commit()
+
+    r = await second
+    assert r.status_code == 200
+    row = await session.get(model, row_id, populate_existing=True)
+    assert (row.address_line, row.postcode) == ("SECOND", POSTCODE)
+    assert (r.json()["address_line"], r.json()["postcode"]) == ("SECOND", POSTCODE)

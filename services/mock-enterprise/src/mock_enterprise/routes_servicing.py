@@ -240,14 +240,19 @@ async def change_address(
     key: IdemKey,
 ):
     async def handler() -> tuple[int, dict]:
-        member = await _require_member(db, member_id)
-        target: Member | Dependant = member
-        if body.dependant_id is not None:
-            dependant = await db.get(Dependant, body.dependant_id)
-            policy = dependant and await db.get(Policy, dependant.policy_id)
+        # The row being changed is locked as it is read. Only columns that differ
+        # from what was read are written, so a stale read would mix two addresses.
+        target: Member | Dependant | None
+        if body.dependant_id is None:
+            target = await db.get(Member, member_id, with_for_update=True)
+            if target is None:
+                raise HTTPException(404, "member not found")
+        else:
+            await _require_member(db, member_id)
+            target = await db.get(Dependant, body.dependant_id, with_for_update=True)
+            policy = target and await db.get(Policy, target.policy_id)
             if policy is None or policy.member_id != member_id:
                 raise HTTPException(404, "dependant not found for this member")
-            target = dependant
         target.address_line = body.address_line
         target.postcode = body.postcode
         await db.flush()
