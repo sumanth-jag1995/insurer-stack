@@ -35,6 +35,7 @@ from mock_enterprise.models import (
     Payment,
     Policy,
 )
+from mock_enterprise.seed_servicing import servicing_rows
 
 # Fixed reference "now" so seeded timestamps never depend on the wall clock.
 REFERENCE_NOW = datetime(2026, 1, 15, 12, 0, tzinfo=UTC)
@@ -63,6 +64,9 @@ _MAJOR = {
     ProcedureCode.KNEE_ARTHROSCOPY,
 }
 _TRUNCATE_ORDER = [
+    "cancellations",
+    "dependants",
+    "policy_billing",
     "idempotency_records",
     "callbacks",
     "correspondence",
@@ -277,6 +281,13 @@ async def seed(
             counts["callbacks"] += 1
 
     _add_canary(pending, counts)
+    pending.extend(
+        servicing_rows(
+            [r for r in pending if isinstance(r, Member)],
+            [r for r in pending if isinstance(r, Policy)],
+            rng_seed,
+        )
+    )
     await _insert_ordered(session, pending)
     await session.commit()
     return SeedSummary(**counts)

@@ -71,3 +71,18 @@ class CallbackReason(StrEnum):
 class CallbackWindow(StrEnum):
     MORNING = "morning"
     AFTERNOON = "afternoon"
+
+
+class PaymentFrequency(StrEnum):
+    ANNUAL = "annual"
+    MONTHLY = "monthly"
+
+
+class Relationship(StrEnum):
+    PARTNER = "partner"
+    CHILD = "child"
+
+
+class DocumentType(StrEnum):
+    POLICY_SCHEDULE = "policy_schedule"
+    MEMBERSHIP_CERTIFICATE = "membership_certificate"
