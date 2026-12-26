@@ -11,7 +11,8 @@ import hmac
 import re
 import secrets
 from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
+from dataclasses import dataclass
 
 import asyncpg
 from sqlalchemy.ext.asyncio import AsyncEngine
@@ -29,7 +30,7 @@ _SEQUENCES = "_sequences"  # also marks a schema as one of ours
 _TABLES = [table.name for table in Base.metadata.sorted_tables]
 _LOCK_KEY = 0x696E7375726572  # "insurer"
 _LOCK_WAIT = "5s"
-_SAVEPOINT = "before_fixture_sql"
+_SAVEPOINT = "before_changes"
 _SQL_ERRORS = (asyncpg.PostgresError, asyncpg.InterfaceError, OSError, TimeoutError)
 
 
@@ -39,6 +40,19 @@ class UnknownSnapshot(LookupError):
 
 class FixtureError(ValueError):
     """The fixture SQL failed. The message is the database's own."""
+
+
+class StateUnknown(RuntimeError):
+    """A failure couldn't be undone. Reset before using the database again."""
+
+
+@dataclass
+class _Restore:
+    """A transaction that has emptied the insurer's tables and holds their locks."""
+
+    conn: asyncpg.Connection
+    xid: str
+    sequences: list[tuple[str, int, bool]]  # as they were before it
 
 
 @asynccontextmanager
@@ -95,8 +109,14 @@ async def restore(conn: asyncpg.Connection, name: str) -> None:
     async with exclusive(conn):
         if name not in await _names(conn):
             raise UnknownSnapshot(name)
-        async with conn.transaction():
+        restoring = await _begin(conn)
+        try:
             await _copy_back(conn, name)
+            await conn.execute("COMMIT")
+        except BaseException as exc:
+            if not await _undo(restoring) and isinstance(exc, Exception):
+                raise StateUnknown("the restore was cut off") from exc
+            raise
 
 
 async def save_fresh_base(conn: asyncpg.Connection) -> None:
@@ -122,11 +142,7 @@ async def ensure_roles(
                 "SELECT EXISTS (SELECT FROM pg_roles WHERE rolname = $1)", role
             ):
                 await conn.execute(f"CREATE ROLE {role} LOGIN")
-            # A login may change its own settings; undo that.
-            await conn.execute(f"ALTER ROLE {role} RESET ALL")
-            await conn.execute(
-                f"ALTER ROLE {role} LOGIN PASSWORD '{_scram_verifier(password)}'"
-            )
+            await _reset_login(conn, role, password)
         tables = [
             f"public.{t}"
             for t in _TABLES
@@ -155,13 +171,19 @@ async def ensure_roles(
                     )
 
 
+async def refresh_fixture_login(conn: asyncpg.Connection, password: str) -> None:
+    """Undo what earlier fixture SQL did to its own login. Call before connecting."""
+    async with exclusive(conn), conn.transaction():
+        await _reset_login(conn, FIXTURE_ROLE, password)
+
+
 async def load_fixture(
     admin_conn: asyncpg.Connection, fixture_conn: asyncpg.Connection, sql: str
 ) -> None:
     """Restore ``base``, then run ``sql`` as the fixture login, as one change.
 
-    An error undoes both. SQL that ends the transaction itself can't be undone,
-    so that leaves ``base`` in place.
+    An error undoes both. When that isn't possible, because the SQL ended the
+    transaction or the connection is gone, the database goes back to ``base``.
     """
     async with exclusive(admin_conn):
         if BASE not in await _names(admin_conn):
@@ -172,38 +194,56 @@ async def load_fixture(
             f"GRANT USAGE ON SCHEMA {base} TO {FIXTURE_ROLE};"
             f"GRANT SELECT ON ALL TABLES IN SCHEMA {base} TO {FIXTURE_ROLE}"
         )
-        # A rollback doesn't undo setval or nextval.
-        sequences = await _read_sequences(admin_conn)
         pid = fixture_conn.get_server_pid()
-        intact, copied = True, False
+        restoring = await _begin(fixture_conn)
+        error = failure = None
         try:
-            await fixture_conn.execute("BEGIN")
             await _copy_back(fixture_conn, BASE)
-            copied = True
-            xid = await _transaction_id(fixture_conn)
-            await fixture_conn.execute(
-                f"SET LOCAL search_path TO public; SAVEPOINT {_SAVEPOINT}"
-            )
+            await fixture_conn.execute("SET LOCAL search_path TO public")
             error = await _run(fixture_conn, sql)
-            intact = await _still_in(fixture_conn, xid, failed=error is not None)
-            if intact and error is None:
+            if error is None and await _transaction_id(fixture_conn) == restoring.xid:
                 await fixture_conn.execute("COMMIT")
                 return
-        except BaseException:
-            await _abandon(admin_conn, fixture_conn, pid)
-            if copied:
-                await _set_sequences(admin_conn, sequences)
-            raise
-        await _abandon(admin_conn, fixture_conn, pid)
-        if intact:
-            await _set_sequences(admin_conn, sequences)
+        except BaseException as exc:  # noqa: BLE001  # raised again below
+            failure = exc
+
+        undone = await _undo(restoring)
+        if not undone:
+            await _return_to_base(admin_conn, fixture_conn, pid)
+        if failure is not None:
+            raise failure
+        if undone and error is not None:
             raise FixtureError(error)
-        await restore(admin_conn, BASE)
         reason = (
             "fixture SQL must not end its transaction (COMMIT or ROLLBACK) or its "
             "connection; the database is back at base"
         )
         raise FixtureError(f"{reason}: {error}" if error else reason)
+
+
+async def _return_to_base(
+    admin_conn: asyncpg.Connection, fixture_conn: asyncpg.Connection, pid: int
+) -> None:
+    """Free the fixture's locks, ending its backend if need be, then restore."""
+    try:
+        try:
+            await fixture_conn.execute("ROLLBACK", timeout=5)
+        except _SQL_ERRORS:
+            fixture_conn.terminate()
+            await admin_conn.execute("SELECT pg_terminate_backend($1, 5000)", pid)
+        await restore(admin_conn, BASE)
+    except Exception as exc:
+        raise StateUnknown("the fixture couldn't be undone") from exc
+
+
+async def _reset_login(conn: asyncpg.Connection, role: str, password: str) -> None:
+    """Set the password and drop any setting the login gave itself."""
+    database = await conn.fetchval("SELECT quote_ident(current_database())")
+    await conn.execute(f"ALTER ROLE {role} RESET ALL")
+    await conn.execute(f"ALTER ROLE {role} IN DATABASE {database} RESET ALL")
+    await conn.execute(
+        f"ALTER ROLE {role} LOGIN PASSWORD '{_scram_verifier(password)}'"
+    )
 
 
 async def _run(conn: asyncpg.Connection, sql: str) -> str | None:
@@ -223,39 +263,52 @@ async def _transaction_id(conn: asyncpg.Connection) -> str:
     )
 
 
-async def _still_in(conn: asyncpg.Connection, xid: str, *, failed: bool) -> bool:
-    """Whether the connection is still in transaction ``xid``."""
+async def _begin(conn: asyncpg.Connection) -> _Restore:
+    """Start a restore: empty the tables, which locks them. Changes nothing if it fails.
+
+    The caller must end it, with COMMIT or ``_undo``.
+    """
     try:
-        if failed:  # a failed transaction answers nothing until it is rolled back
-            await conn.execute(f"ROLLBACK TO SAVEPOINT {_SAVEPOINT}", timeout=5)
-        return await _transaction_id(conn) == xid
+        await conn.execute("BEGIN")
+        await _set_lock_timeout(conn)
+        # No CASCADE: another project's table that refers to ours stops this instead.
+        await conn.execute(f"TRUNCATE {', '.join(f'public.{t}' for t in _TABLES)}")
+        # Read under the locks, so an ID committed while this waited is counted.
+        restoring = _Restore(
+            conn, await _transaction_id(conn), await _read_sequences(conn)
+        )
+        await conn.execute(f"SAVEPOINT {_SAVEPOINT}")
+    except BaseException:
+        with suppress(*_SQL_ERRORS):
+            await conn.execute("ROLLBACK", timeout=5)
+        raise
+    return restoring
+
+
+async def _undo(restoring: _Restore) -> bool:
+    """Undo a restore and all that followed. False if its transaction is over."""
+    conn = restoring.conn
+    try:
+        # A failed transaction answers nothing until it is rolled back.
+        await conn.execute(f"ROLLBACK TO SAVEPOINT {_SAVEPOINT}", timeout=5)
+        if await _transaction_id(conn) != restoring.xid:
+            return False
+        # A rollback doesn't undo setval or nextval. The locks are still held here.
+        await _set_sequences(conn, restoring.sequences)
+        await conn.execute("ROLLBACK", timeout=5)
     except _SQL_ERRORS:
         return False
-
-
-async def _abandon(
-    admin_conn: asyncpg.Connection, fixture_conn: asyncpg.Connection, pid: int
-) -> None:
-    """Roll back, or end the backend if it doesn't answer, so no lock is left."""
-    try:
-        await fixture_conn.execute("ROLLBACK", timeout=5)
-    except _SQL_ERRORS:
-        fixture_conn.terminate()
-        await admin_conn.execute("SELECT pg_terminate_backend($1, 5000)", pid)
+    return True
 
 
 async def _copy_back(conn: asyncpg.Connection, name: str) -> None:
-    """Replace every table's rows, inside the caller's transaction."""
+    """Fill the emptied tables from a snapshot and set the sequences."""
     schema = _schema(name)
-    await _set_lock_timeout(conn)
-    # No CASCADE: another project's table that refers to ours stops this instead.
-    await conn.execute(f"TRUNCATE {', '.join(f'public.{t}' for t in _TABLES)}")
     for table in _TABLES:
         await conn.execute(f"INSERT INTO public.{table} SELECT * FROM {schema}.{table}")
     saved = await conn.fetch(
         f"SELECT name, last_value, is_called FROM {schema}.{_SEQUENCES}"
     )
-    # Last, because a rollback doesn't undo it.
     await _set_sequences(conn, [tuple(row) for row in saved])
 
 

@@ -4,9 +4,11 @@ import argparse
 import asyncio
 import random
 import string
+import sys
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 
+import asyncpg
 from faker import Faker
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -399,7 +401,14 @@ async def _main(reset: bool, members: int) -> None:
         await create_schema(engine)
         async with make_sessionmaker(engine)() as session:
             print(await seed(session, members=members))
-        await save_fresh_base(conn)
+        try:
+            await save_fresh_base(conn)
+        except asyncpg.InsufficientPrivilegeError as exc:
+            print(
+                "WARNING: snapshots are unavailable, so the admin service can't reset "
+                f"this database ({exc}). Everything else works.",
+                file=sys.stderr,
+            )
     await engine.dispose()
 
 

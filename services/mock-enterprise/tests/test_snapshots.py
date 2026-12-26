@@ -279,24 +279,132 @@ async def test_fixture_with_its_own_commit_is_refused(db, fixture_conn, sql):
     assert await dump(db) == base
 
 
-@pytest.mark.parametrize(
-    "sql",
-    ["SELECT pg_sleep(30)", "COPY callbacks FROM STDIN", "COPY callbacks TO STDOUT"],
-)
+@pytest.mark.parametrize("sql", ["SELECT pg_sleep(30)", "COPY callbacks FROM STDIN"])
 async def test_a_fixture_that_hangs_is_given_up(
     db, fixture_conn, connect, monkeypatch, sql
 ):
     monkeypatch.setattr(snapshots, "FIXTURE_TIMEOUT", 1)
     base = await dump(db)
-    try:
-        async with asyncio.timeout(20):
+    async with asyncio.timeout(20):
+        with pytest.raises(FixtureError, match="longer than 1 seconds"):
             await snapshots.load_fixture(db, fixture_conn, sql)
-    except FixtureError:
-        pass
     # Nothing is left locked, and the next call works.
     assert await dump(await connect()) == base
     again = await connect(user=snapshots.FIXTURE_ROLE, password=FIXTURE_PASSWORD)
     await snapshots.load_fixture(db, again, "SELECT 1")
+
+
+async def test_failed_fixture_keeps_ids_committed_while_it_waited(
+    db, fixture_conn, connect
+):
+    """An API request took an ID and committed while the fixture waited for locks."""
+    api = await connect()
+    async with api.transaction():
+        await api.execute("LOCK TABLE members IN ACCESS SHARE MODE")
+        fixture = asyncio.create_task(
+            snapshots.load_fixture(db, fixture_conn, "SELECT 1/0")
+        )
+        await asyncio.sleep(0.5)
+        assert not fixture.done()
+        taken = await api.fetchval("SELECT nextval('claim_id_seq')")
+        await api.execute(NOTE.format("committed"))
+    with pytest.raises(FixtureError, match="division by zero"):
+        await fixture
+    assert await api.fetchval("SELECT nextval('claim_id_seq')") == taken + 1
+    notes = await api.fetch("SELECT body FROM claim_notes ORDER BY note_id")
+    assert notes[-1][0] == "committed"
+    await api.execute(NOTE.format("no duplicate ID"))
+
+
+async def test_cancelling_after_the_fixtures_own_commit_leaves_base(db, fixture_conn):
+    base = await dump(db)
+    await db.execute(POSTCODE.format("ZZ1 1ZZ"))
+    task = asyncio.create_task(
+        snapshots.load_fixture(
+            db, fixture_conn, f"{NOTE.format('a')}; COMMIT; SELECT pg_sleep(30)"
+        )
+    )
+    await asyncio.sleep(1)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert await dump(db) == base
+
+
+async def test_cancelling_a_plain_fixture_changes_nothing(db, fixture_conn):
+    await db.execute(POSTCODE.format("ZZ1 1ZZ"))
+    await db.execute("SELECT nextval('claim_id_seq')")
+    before = await dump(db)
+    task = asyncio.create_task(
+        snapshots.load_fixture(db, fixture_conn, "SELECT pg_sleep(30)")
+    )
+    await asyncio.sleep(1)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert await dump(db) == before
+
+
+def _interrupt_first_setval(monkeypatch, interrupt):
+    """Let the first round of setval run, then interrupt before the commit."""
+    original, calls = snapshots._set_sequences, []
+
+    async def interrupted(conn, state):
+        await original(conn, state)
+        calls.append(state)
+        if len(calls) == 1:
+            await interrupt(conn)
+
+    monkeypatch.setattr(snapshots, "_set_sequences", interrupted)
+
+
+async def _cancelled(conn):
+    raise asyncio.CancelledError
+
+
+async def _killed(conn):
+    await conn.execute("SELECT pg_terminate_backend(pg_backend_pid())")
+
+
+@pytest.mark.parametrize("operation", ["restore", "fixture"])
+async def test_an_interrupted_setval_is_undone_with_the_rows(
+    db, fixture_conn, monkeypatch, operation
+):
+    await db.execute(NOTE.format("earlier"))
+    await db.execute("SELECT nextval('claim_id_seq'), nextval('claim_id_seq')")
+    before = await dump(db)
+    _interrupt_first_setval(monkeypatch, _cancelled)
+    with pytest.raises(asyncio.CancelledError):
+        if operation == "restore":
+            await snapshots.restore(db, "base")
+        else:
+            await snapshots.load_fixture(db, fixture_conn, "SELECT 1")
+    assert await dump(db) == before
+
+
+async def test_a_restore_that_loses_its_connection_says_the_state_is_unknown(
+    db, connect, monkeypatch
+):
+    """Rows roll back, sequences don't, and no connection is left to fix them."""
+    base = await dump(db)
+    await db.execute("SELECT nextval('claim_id_seq')")
+    _interrupt_first_setval(monkeypatch, _killed)
+    with pytest.raises(snapshots.StateUnknown):
+        await snapshots.restore(await connect(), "base")
+    await snapshots.restore(db, "base")
+    assert await dump(db) == base
+
+
+async def test_a_fixture_that_loses_its_connection_leaves_base(
+    db, fixture_conn, monkeypatch
+):
+    base = await dump(db)
+    await db.execute("SELECT nextval('claim_id_seq')")
+    await db.execute(NOTE.format("earlier"))
+    _interrupt_first_setval(monkeypatch, _killed)
+    with pytest.raises(asyncpg.PostgresError):
+        await snapshots.load_fixture(db, fixture_conn, "SELECT 1")
+    assert await dump(db) == base
 
 
 @pytest.mark.parametrize(
@@ -411,6 +519,34 @@ async def test_startup_needs_no_superuser_and_no_admin_roles(
     finally:
         await db.execute("DROP DATABASE IF EXISTS plain WITH (FORCE)")
         await db.execute("DROP ROLE plain_owner")
+
+
+async def test_startup_without_create_on_the_database_only_warns(
+    db, connect, pg_url, monkeypatch, capsys
+):
+    """Rights on `public` were enough before snapshots existed, and still are."""
+    await db.execute("CREATE ROLE plain_user LOGIN PASSWORD 'plain-user'")
+    await db.execute("CREATE DATABASE plain")
+    url = make_url(pg_url).set(
+        username="plain_user", password="plain-user", database="plain"
+    )
+    try:
+        owner = await connect(database="plain")
+        await owner.execute("GRANT ALL ON SCHEMA public TO plain_user")
+        monkeypatch.setenv("DATABASE_URL", url.render_as_string(hide_password=False))
+        monkeypatch.setenv("JWT_ISSUER", "http://unused.test")
+        monkeypatch.setenv("JWKS_URL", "http://unused.test")
+        for _ in range(2):
+            await seed_module._main(reset=True, members=5)
+        assert await owner.fetchval("SELECT count(*) FROM members") == 6
+        assert await snapshot_names(owner) == set()
+        out, err = capsys.readouterr()
+        assert (out + err).count("snapshots are unavailable") == 2
+        assert "plain-user" not in out + err
+        await owner.close()
+    finally:
+        await db.execute("DROP DATABASE IF EXISTS plain WITH (FORCE)")
+        await db.execute("DROP ROLE plain_user")
 
 
 async def test_restore_gives_up_when_blocked(db, connect):

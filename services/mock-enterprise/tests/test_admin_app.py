@@ -1,5 +1,6 @@
 """The admin service over HTTP, against a real Postgres."""
 
+import asyncio
 import logging
 
 import asyncpg
@@ -124,6 +125,60 @@ async def test_a_blocked_restore_gets_503(admin, db):
             "/admin/reset", json={"name": "base"}, headers=HEADERS
         )
     assert response.status_code == 503
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        "ALTER ROLE insurer_fixture PASSWORD 'changed-by-a-fixture'",
+        "ALTER ROLE insurer_fixture SET default_transaction_read_only = on",
+        (
+            "ALTER ROLE insurer_fixture IN DATABASE {db} "
+            "SET default_transaction_read_only = on"
+        ),
+    ],
+)
+async def test_a_fixture_cannot_break_the_next_one(admin, pg_url, change):
+    changed = POSTCODE.format("ZZ1 1ZZ")
+    for sql in (change.format(db=make_url(pg_url).database), changed):
+        response = await admin.post(
+            "/admin/fixtures", json={"name": "mine", "sql": sql}, headers=HEADERS
+        )
+        assert response.status_code == 200, response.text
+
+
+@pytest.mark.parametrize(
+    ("path", "body"),
+    [
+        ("/admin/fixtures", {"name": "mine", "sql": "SELECT 1"}),
+        ("/admin/reset", {"name": "base"}),
+    ],
+)
+async def test_a_missing_base_gets_503_with_the_reasons(admin, db, path, body):
+    await db.execute("DROP SCHEMA snap_base CASCADE")
+    response = await admin.post(path, json=body, headers=HEADERS)
+    assert response.status_code == 503
+    detail = response.json()["detail"]
+    assert "base doesn't exist" in detail
+    assert "seeding" in detail and "create schemas" in detail
+
+
+async def test_a_failed_return_to_base_says_a_reset_is_needed(admin, db):
+    sql = f"{POSTCODE.format('ZZ1 1ZZ')}; COMMIT; SELECT pg_sleep(2)"
+    call = asyncio.create_task(
+        admin.post("/admin/fixtures", json={"name": "a", "sql": sql}, headers=HEADERS)
+    )
+    await asyncio.sleep(1)
+    async with db.transaction():
+        await db.execute("LOCK TABLE members IN ACCESS SHARE MODE")
+        response = await call
+    assert response.status_code == 503
+    detail = response.json()["detail"]
+    assert "unknown" in detail and "reset" in detail
+    body = {"name": "base"}
+    reset = await admin.post("/admin/reset", json=body, headers=HEADERS)
+    assert reset.status_code == 200
+    assert await db.fetchval(READ) != "ZZ1 1ZZ"
 
 
 async def test_fixture_snapshot_change_reset(admin, db):

@@ -23,6 +23,10 @@ from sqlalchemy.pool import NullPool
 from mock_enterprise import snapshots
 
 PORT = 8010
+_NO_BASE = (
+    "base doesn't exist: mock-api hasn't finished seeding, or its database login "
+    "can't create schemas (see its log)"
+)
 HEADER = "X-Admin-Token"
 
 
@@ -96,7 +100,7 @@ def create_admin_app(settings: AdminSettings) -> FastAPI:
     )
     _require_token(app, settings.admin_token.get_secret_value().encode())
     _answer_errors(app)
-    _add_routes(app, owner, fixture)
+    _add_routes(app, owner, fixture, fixture_password)
     return app
 
 
@@ -116,8 +120,21 @@ def _answer_errors(app: FastAPI) -> None:
     async def busy(_: Request, __: Exception):
         return JSONResponse({"detail": "the database is busy; try again"}, 503)
 
+    @app.exception_handler(snapshots.UnknownSnapshot)
+    async def unknown_snapshot(_: Request, exc: Exception):
+        if exc.args == (snapshots.BASE,):
+            return JSONResponse({"detail": _NO_BASE}, 503)
+        return JSONResponse({"detail": "no snapshot has that name"}, 404)
 
-def _add_routes(app: FastAPI, owner: AsyncEngine, fixture: AsyncEngine) -> None:
+    @app.exception_handler(snapshots.StateUnknown)
+    async def state_unknown(_: Request, exc: Exception):
+        detail = f"{exc}; the state is unknown, so reset before going on"
+        return JSONResponse({"detail": detail}, 503)
+
+
+def _add_routes(
+    app: FastAPI, owner: AsyncEngine, fixture: AsyncEngine, fixture_password: str
+) -> None:
     @app.get("/healthz")
     async def healthz():
         return {"status": "ok"}
@@ -126,12 +143,14 @@ def _add_routes(app: FastAPI, owner: AsyncEngine, fixture: AsyncEngine) -> None:
     async def load_fixture(body: FixtureIn):
         async with (
             snapshots.driver_connection(owner) as conn,
-            snapshots.driver_connection(fixture) as fixture_conn,
+            snapshots.exclusive(conn),
         ):
-            try:
-                await snapshots.load_fixture(conn, fixture_conn, body.sql)
-            except snapshots.FixtureError as exc:
-                raise HTTPException(400, str(exc)) from None
+            await snapshots.refresh_fixture_login(conn, fixture_password)
+            async with snapshots.driver_connection(fixture) as fixture_conn:
+                try:
+                    await snapshots.load_fixture(conn, fixture_conn, body.sql)
+                except snapshots.FixtureError as exc:
+                    raise HTTPException(400, str(exc)) from None
         return {"name": body.name}
 
     @app.post("/admin/snapshot")
@@ -143,10 +162,7 @@ def _add_routes(app: FastAPI, owner: AsyncEngine, fixture: AsyncEngine) -> None:
     @app.post("/admin/reset")
     async def reset(body: ResetIn):
         async with snapshots.driver_connection(owner) as conn:
-            try:
-                await snapshots.restore(conn, body.name)
-            except snapshots.UnknownSnapshot:
-                raise HTTPException(404, "no snapshot has that name") from None
+            await snapshots.restore(conn, body.name)
         return {"name": body.name}
 
 
