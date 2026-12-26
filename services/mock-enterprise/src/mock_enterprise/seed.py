@@ -384,14 +384,22 @@ async def _insert_ordered(session: AsyncSession, rows: list[Base]) -> None:
 async def _main(reset: bool, members: int) -> None:
     from mock_enterprise.db import create_schema, make_engine, make_sessionmaker
     from mock_enterprise.settings import Settings
+    from mock_enterprise.snapshots import (
+        driver_connection,
+        exclusive,
+        save_fresh_base,
+    )
 
     engine = make_engine(Settings().database_url)
-    if reset:
-        async with engine.begin() as conn:
-            await conn.run_sync(Base.metadata.drop_all)
-    await create_schema(engine)
-    async with make_sessionmaker(engine)() as session:
-        print(await seed(session, members=members))
+    # Held throughout, so no reset can land between the seed and its snapshot.
+    async with driver_connection(engine) as conn, exclusive(conn, wait="2min"):
+        if reset:
+            async with engine.begin() as schema_conn:
+                await schema_conn.run_sync(Base.metadata.drop_all)
+        await create_schema(engine)
+        async with make_sessionmaker(engine)() as session:
+            print(await seed(session, members=members))
+        await save_fresh_base(conn)
     await engine.dispose()
 
 

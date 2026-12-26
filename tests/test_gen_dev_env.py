@@ -346,6 +346,8 @@ def test_base_realm_and_env_hold_only_stack_entries():
         "CORE_WRITE_CLIENT_SECRET",
         "COMMS_CLIENT_SECRET",
         "POLICY_SERVICING_CLIENT_SECRET",
+        "STACK_ADMIN_TOKEN",
+        "STACK_READER_PASSWORD",
         "DEV_TESTER_CLIENT_SECRET",
     ]
 

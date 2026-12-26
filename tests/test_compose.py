@@ -36,3 +36,40 @@ def test_mock_api_variables_and_command_are_unchanged():
         "-c",
         "python -m mock_enterprise.seed --reset && exec python -m mock_enterprise.app",
     ]
+
+
+def test_admin_is_off_by_default_and_published_on_localhost_only():
+    services = _compose()["services"]
+    admin = services["admin"]
+    assert admin["profiles"] == ["admin"]
+    assert admin["ports"] == ["127.0.0.1:8010:8010"]
+    assert admin["build"] == services["mock-api"]["build"]
+    assert admin["command"] == ["python", "-m", "mock_enterprise.admin_app"]
+    assert "8010" in str(admin["healthcheck"]["test"])
+    assert set(admin["environment"]) == {
+        "DATABASE_URL",
+        "ADMIN_TOKEN",
+        "READER_DB_PASSWORD",
+    }
+
+
+def test_admin_shares_a_network_with_postgres_only():
+    compose = _compose()
+    services = compose["services"]
+    assert services["admin"]["networks"] == ["admin-db"]
+    assert services["postgres"]["networks"] == ["default", "admin-db"]
+    joined = {
+        name for name, s in services.items() if "admin-db" in s.get("networks", [])
+    }
+    assert joined == {"admin", "postgres"}
+    # An internal network would stop the port being published.
+    assert not (compose["networks"]["admin-db"] or {}).get("internal")
+    for name, service in services.items():
+        assert "network_mode" not in service, name
+
+
+def test_only_admin_receives_the_admin_token_and_reader_password():
+    services = _compose()["services"]
+    for key in ("STACK_ADMIN_TOKEN", "STACK_READER_PASSWORD"):
+        assert [n for n, s in services.items() if key in str(s)] == ["admin"]
+        assert f"${{{key}:?run scripts/gen_dev_env.py}}" in str(services["admin"])
