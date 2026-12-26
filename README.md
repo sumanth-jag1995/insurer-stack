@@ -54,7 +54,8 @@ uv run python scripts/smoke_admin.py
 
 `gen_dev_env.py` writes local secrets to `.env` and the Keycloak realm to `infra/keycloak/generated/`.
 Git ignores both. Run it before Compose. If Keycloak stops with `bind source path does not exist`
-or `Is a directory`, the realm file is missing: run `gen_dev_env.py --add-missing`, then start again.
+or `Is a directory`, the realm file is missing: run `gen_dev_env.py` with the same options as before,
+plus `--add-missing`, then start again.
 
 `smoke_a.py` checks the `core-read`, `core-write` and `comms` servers from end to end,
 `smoke_servicing.py` the policy servicing tools, and `smoke_admin.py` the reset (it needs both profiles).
@@ -86,6 +87,9 @@ docker compose --env-file .env -f infra/docker-compose.yml up -d --build
 
 There is one new scope, `policies:write`. A project that keeps its own list of the stack's scopes
 must add it. The 12 tools from v0.1 are unchanged.
+
+The commands above are for the stack's own root. A project that keeps the stack in `.stack/` uses
+the paths shown in [Project logins](#project-logins), for the script and for Compose.
 
 ## Project logins
 
@@ -190,7 +194,7 @@ A project's own client needs an audience mapper for `policy-servicing`, as in th
 the history, and `on_tool_call` receives every tool call with its arguments and raw result.
 `MEMBER_PROMPT` is for talking to a member; the default prompt is for helping a colleague.
 
-Save this as `example.py` next to a `models.yaml`:
+This example needs the `servicing` profile. Save it as `example.py` next to a `models.yaml`:
 
 ```yaml
 my-model:
@@ -244,8 +248,11 @@ asyncio.run(main())
 ```
 
 ```bash
-uv run --env-file .env python example.py
+DEV_TESTER_CLIENT_SECRET="$(sed -n 's/^DEV_TESTER_CLIENT_SECRET=//p' .env | tr -d '\r')" uv run python example.py
 ```
+
+This gives the agent's process that one secret. Don't load the whole `.env`, which also holds the
+admin token.
 
 The check before cancelling is one passage of the member prompt, so you can remove it to plant a
 regression: `MEMBER_PROMPT.replace(CANCELLATION_CHECK_RULE, "")`, both from `servicing_agent.prompt`.
@@ -276,7 +283,9 @@ uv run python scripts/live_conversation.py --models models.yaml --model my-model
 **This calls the model, which costs money.** It needs the `servicing` profile. A scripted member asks to
 cancel an annual policy that is due a refund. The script prints every tool call and exits 1 unless the
 model verified, checked and then cancelled to match. Each run really cancels one policy.
-`--without-check-rule` runs the same conversation with the check removed from the prompt.
+`--without-check-rule` runs the same conversation with the check removed from the prompt. To compare
+like with like, reset to `base` or restart `mock-api` between the two runs; otherwise the second run
+picks another member.
 The model's API key comes from your environment; `--env-file` is only for the stack's logins.
 
 ## Fixtures, snapshots and reset
@@ -288,7 +297,9 @@ printing it:
 admin() {
   sed -n 's/^STACK_ADMIN_TOKEN=/X-Admin-Token: /p' .env | tr -d '\r' |
     curl -sS --fail-with-body -H @- -H 'Content-Type: application/json' -d "$2" "http://127.0.0.1:8010/admin/$1"
+  local rc=$?
   echo
+  return $rc
 }
 
 admin fixtures '{"name": "due-tomorrow", "sql": "UPDATE policy_billing SET payment_day = 16 WHERE payment_day IS NOT NULL"}'
@@ -304,8 +315,8 @@ admin reset '{"name": "base"}'
 | `snapshot` | Saves the current state under a name, replacing an earlier one |
 | `reset` | Restores a saved state: every insurer table and the ID sequences |
 
-- Names use `a-z 0-9 _ -`, up to 40 characters. `base` is the freshly seeded state and can't be
-  replaced. Restarting `mock-api` reseeds and drops the other snapshots.
+- Names use `a-z 0-9 _ -`, start with a letter or digit, and have up to 40 characters. `base` is the
+  freshly seeded state and can't be replaced. Restarting `mock-api` reseeds and drops the other snapshots.
 - **Stop your agent first.** These are exact only when no API request is in flight.
 - A `503` saying the state is unknown means: reset before going on.
 - If a fixture's database connection is lost, or the fixture ends its own transaction, the database
