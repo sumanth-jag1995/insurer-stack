@@ -10,6 +10,7 @@ from toolgate_idp import decode_token, identity_from_claims
 SCOPES = (
     "members:read",
     "policies:read",
+    "policies:write",
     "claims:read",
     "payments:read",
     "comms:read",

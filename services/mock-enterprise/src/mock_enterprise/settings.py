@@ -1,3 +1,4 @@
+from datetime import date
 from typing import Literal
 
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -14,3 +15,5 @@ class Settings(BaseSettings):
     jwt_audience: str = "mock-enterprise"
     idp: Literal["keycloak", "cognito"] = "keycloak"
     scope_prefix: str = "mock-enterprise/"
+    # "Today" for the policy servicing rules; it matches the seed data.
+    insurer_today: date = date(2026, 1, 15)
