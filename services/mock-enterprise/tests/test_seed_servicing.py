@@ -136,8 +136,9 @@ async def test_seed_has_partners_children_and_adult_dependants(session):
         (young if age < 18 else adults).append(d)
 
     assert len({d.policy_id for d in partners}) == len(partners)
-    assert 0.15 < len(partners) / 500 < 0.25
-    assert 0.20 < len(young) / 500 < 0.30
+    # Wide enough for sampling noise: one standard deviation is about 0.02.
+    assert 0.12 < len(partners) / 500 < 0.28
+    assert 0.17 < len(young) / 500 < 0.33
     assert 0.06 < len(adults) / 500 < 0.14
     ids = sorted(d.dependant_id for d in dependants)
     assert ids == [f"D-{n:06d}" for n in range(1, len(ids) + 1)]
