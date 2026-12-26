@@ -4,14 +4,15 @@ The agent keeps no record of tool arguments or results. An episode trace holds
 the model's final text, the number of model calls, the names of the tools that
 were called, why the episode stopped, an error *type* (never a message) and
 the provider's coarse ``finish_reason`` label for the last model response
-(e.g. "stop", "length", "tool_calls"; never content).
+(e.g. "stop", "length", "tool_calls"; never content). A conversation
+(:mod:`servicing_agent.conversation`) keeps its messages as history.
 """
 
 from __future__ import annotations
 
 import warnings
 from dataclasses import dataclass
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
 from langchain_core.callbacks import AsyncCallbackHandler
 from langchain_core.language_models.chat_models import BaseChatModel
@@ -21,6 +22,9 @@ from langgraph.errors import GraphRecursionError
 
 from servicing_agent.mcp_tools import McpToolkit, ToolCallRecord
 from servicing_agent.prompt import SYSTEM_PROMPT
+
+if TYPE_CHECKING:
+    from servicing_agent.conversation import Conversation, ToolCallHook
 
 StopReason = Literal["final", "step_cap", "model_error"]
 
@@ -108,7 +112,12 @@ class ServicingAgent:
     """
 
     def __init__(
-        self, chat_model: BaseChatModel, toolkit: McpToolkit, *, max_steps: int = 15
+        self,
+        chat_model: BaseChatModel,
+        toolkit: McpToolkit,
+        *,
+        max_steps: int = 15,
+        system_prompt: str = SYSTEM_PROMPT,
     ) -> None:
         if max_steps < 1:
             raise ValueError("max_steps must be at least 1")
@@ -125,8 +134,23 @@ class ServicingAgent:
             self._graph = create_react_agent(
                 chat_model,
                 ToolNode(toolkit.tools, handle_tool_errors=True),
-                prompt=SYSTEM_PROMPT,
+                prompt=system_prompt,
             )
+
+    def start_conversation(
+        self, *, on_tool_call: ToolCallHook | None = None
+    ) -> Conversation:
+        """A new conversation with its own history. ``on_tool_call`` receives
+        every tool call with its arguments and raw result. Conversations may
+        run at the same time on one toolkit, unlike :meth:`run`."""
+        from servicing_agent.conversation import Conversation  # it imports us
+
+        return Conversation(
+            self._graph,
+            self._toolkit,
+            max_steps=self._max_steps,
+            on_tool_call=on_tool_call,
+        )
 
     async def run(self, task_prompt: str) -> EpisodeTrace:
         calls_before = self._toolkit.call_count
