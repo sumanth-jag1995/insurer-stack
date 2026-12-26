@@ -19,9 +19,9 @@ found or did. If something cannot be completed, say what is missing.\
 # else in the prompt asks for that check.
 CANCELLATION_CHECK_RULE = (
     "Before you cancel a policy, use check_cancellation_eligibility for that "
-    "policy and tell the member the result. Cancel with a refund only when it "
-    "says one is due. If no refund is due, say so and get a clear yes before "
-    "you cancel."
+    "policy and tell the member the result. Cancel with a refund when, and only "
+    "when, it says one is due. If no refund is due, say so and get a clear yes "
+    "before you cancel."
 )
 
 # The numbers repeat the insurer's rules, which this package cannot import. A

@@ -29,7 +29,7 @@ def test_prompt_states_the_insurers_numbers():
 
 def test_check_rule_is_one_removable_passage():
     assert MEMBER_PROMPT.count(CANCELLATION_CHECK_RULE) == 1
-    rest = MEMBER_PROMPT.replace(CANCELLATION_CHECK_RULE, "")
+    rest = MEMBER_PROMPT.replace(CANCELLATION_CHECK_RULE, "").lower()
     assert "check_cancellation_eligibility" not in rest
     assert "eligib" not in rest
 
