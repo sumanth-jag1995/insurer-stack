@@ -42,6 +42,7 @@ _WRITE = ToolAnnotations(
     idempotentHint=True,
     openWorldHint=False,
 )
+_DESTRUCTIVE_WRITE = _WRITE.model_copy(update={"destructiveHint": True})
 DateOfBirth = Annotated[date, Field(description="Date of birth, ISO 8601 (YYYY-MM-DD)")]
 
 
@@ -65,7 +66,7 @@ def register(mcp: FastMCP, api: ApiClient) -> None:
             data = await api.get(f"/policies/{policy_id}/cancellation-eligibility")
         return CancellationCheck.model_validate(data)
 
-    @mcp.tool(annotations=_WRITE)
+    @mcp.tool(annotations=_DESTRUCTIVE_WRITE)
     async def cancel_policy(
         policy_id: PolicyId, with_refund: bool, idempotency_key: IdempotencyKey
     ) -> CancellationResult:

@@ -41,10 +41,11 @@ def key() -> str:
     return str(uuid.uuid4())
 
 
-async def find_member(token: str) -> tuple[dict, dict, dict]:
+async def find_member(token: str) -> tuple[dict, dict, dict | None]:
     """A seeded member with an active monthly policy whose refund isn't due.
 
     Returns their identity details, the verified record and the eligibility answer.
+    A member who doesn't verify is returned at once, with no eligibility answer.
     """
     for number in range(1, SEEDED_MEMBERS + 1):
         member_id = f"M-{number:06d}"
@@ -58,7 +59,7 @@ async def find_member(token: str) -> tuple[dict, dict, dict]:
         }
         record = await call(token, "verify_identity", identity)
         if not record["verified"]:
-            raise RuntimeError(f"{member_id} did not verify with their own details")
+            return identity, record, None
         for policy in record["policies"]:
             if policy["status"] != "active" or policy["payment_day"] is None:
                 continue
@@ -74,9 +75,12 @@ async def find_member(token: str) -> tuple[dict, dict, dict]:
 
 async def drive(token: str) -> None:
     identity, record, terms = await find_member(token)
-    member_id, policy = identity["member_id"], record["policy"]
+    member_id = identity["member_id"]
+    check("verify_identity matches", record["verified"], member_id)
+    if terms is None:
+        return
+    policy = record["policy"]
     policy_id = policy["policy_id"]
-    check("verify_identity matches", True, member_id)
     check(
         "check_cancellation_eligibility says no refund is due",
         terms["refund_pence"] == 0,
@@ -161,11 +165,23 @@ async def drive(token: str) -> None:
 
 
 async def main(env_file: Path) -> None:
+    # Needs no token, so it runs even when the login server is down.
+    name = "policy-servicing refuses unauthenticated (401)"
+    try:
+        async with httpx.AsyncClient(timeout=10) as http:
+            r = await http.post(URL, json={})
+        check(name, r.status_code == 401, f"HTTP {r.status_code}")
+    except httpx.HTTPError as exc:
+        check(name, False, repr(exc))
+
     try:
         token = await smoke_lib.dev_token(env_file)
     except httpx.HTTPStatusError as exc:
         status = f"HTTP {exc.response.status_code}"
         check("dev-tester token obtained", False, status)
+        return
+    except httpx.HTTPError as exc:
+        check("dev-tester token obtained", False, repr(exc))
         return
     check("dev-tester token obtained", True, "HTTP 200")
 
@@ -174,14 +190,6 @@ async def main(env_file: Path) -> None:
         check("policy-servicing lists 7 tools", names == TOOLS, f"got {len(names)}")
     except Exception as exc:  # noqa: BLE001
         check("policy-servicing lists 7 tools", False, repr(exc))
-
-    async with httpx.AsyncClient(timeout=10) as http:
-        r = await http.post(URL, json={})
-        check(
-            "policy-servicing refuses unauthenticated (401)",
-            r.status_code == 401,
-            f"HTTP {r.status_code}",
-        )
 
     try:
         await drive(token)

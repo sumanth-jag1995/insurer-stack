@@ -313,3 +313,9 @@ async def test_api_down_is_tool_error(policy_servicing_session_api_down, identit
         identity,
         "enterprise API unavailable",
     )
+
+
+async def test_only_cancel_policy_is_marked_destructive(policy_servicing_session):
+    tools = await _tools(policy_servicing_session)
+    destructive = {name: tools[name].annotations.destructiveHint for name in WRITES}
+    assert destructive == {name: name == "cancel_policy" for name in WRITES}
