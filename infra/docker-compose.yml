@@ -122,3 +122,15 @@ services:
     command: ["python", "-m", "toolgate_mcp_servers.comms"]
     ports:
       - "127.0.0.1:8103:8103"
+
+  # Off by default: start it with `--profile servicing`.
+  policy-servicing:
+    <<: *mcp-server
+    profiles: [servicing]
+    environment:
+      <<: *mcp-env
+      CLIENT_ID: policy-servicing
+      CLIENT_SECRET: ${POLICY_SERVICING_CLIENT_SECRET:?run scripts/gen_dev_env.py}
+    command: ["python", "-m", "toolgate_mcp_servers.policy_servicing"]
+    ports:
+      - "127.0.0.1:8104:8104"

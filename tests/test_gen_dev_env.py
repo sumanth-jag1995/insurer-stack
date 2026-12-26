@@ -77,6 +77,31 @@ def test_committed_template_client_default_scopes_are_exact():
     assert got["comms"] == {"comms:write"}
 
 
+def test_policy_servicing_login_is_exact_and_dev_tester_can_call_it():
+    realm = json.loads(TEMPLATE.read_text())
+    clients = {c["clientId"]: c for c in realm["clients"]}
+    assert sorted(clients["policy-servicing"]["defaultClientScopes"]) == sorted(
+        [
+            "members:read",
+            "policies:read",
+            "policies:write",
+            "members:write",
+            "comms:write",
+        ]
+    )
+    assert clients["dev-tester"]["defaultClientScopes"] == []
+    audiences = {
+        m["config"]["included.custom.audience"]
+        for m in clients["dev-tester"]["protocolMappers"]
+    }
+    assert audiences == {"core-read", "core-write", "comms", "policy-servicing"}
+    scopes = {s["name"]: s for s in realm["clientScopes"]}
+    assert scopes["policies:write"] == {
+        **scopes["members:write"],
+        "name": "policies:write",
+    }
+
+
 def test_generate_env_add_missing_keeps_existing_and_appends_new(tmp_path):
     ex = tmp_path / ".env.example"
     ex.write_text("A=change-me\nB=change-me\nC=fixed\n")
@@ -306,7 +331,13 @@ def test_main_resolves_relative_paths_against_cwd(tmp_path, monkeypatch):
 
 def test_base_realm_and_env_hold_only_stack_entries():
     ids = {c["clientId"] for c in json.loads(TEMPLATE.read_text())["clients"]}
-    assert ids == {"core-read", "core-write", "comms", "dev-tester"}
+    assert ids == {
+        "core-read",
+        "core-write",
+        "comms",
+        "policy-servicing",
+        "dev-tester",
+    }
     keys = [x.split("=")[0] for x in (ROOT / ".env.example").read_text().split()]
     assert keys == [
         "POSTGRES_PASSWORD",
@@ -314,6 +345,7 @@ def test_base_realm_and_env_hold_only_stack_entries():
         "CORE_READ_CLIENT_SECRET",
         "CORE_WRITE_CLIENT_SECRET",
         "COMMS_CLIENT_SECRET",
+        "POLICY_SERVICING_CLIENT_SECRET",
         "DEV_TESTER_CLIENT_SECRET",
     ]
 

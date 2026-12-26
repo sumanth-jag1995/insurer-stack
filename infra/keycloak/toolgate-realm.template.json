@@ -152,6 +152,27 @@
       ]
     },
     {
+      "name": "policies:write",
+      "protocol": "openid-connect",
+      "attributes": {
+        "include.in.token.scope": "true",
+        "display.on.consent.screen": "false"
+      },
+      "protocolMappers": [
+        {
+          "name": "aud-mock-enterprise",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-audience-mapper",
+          "consentRequired": false,
+          "config": {
+            "included.custom.audience": "mock-enterprise",
+            "id.token.claim": "false",
+            "access.token.claim": "true"
+          }
+        }
+      ]
+    },
+    {
       "name": "comms:write",
       "protocol": "openid-connect",
       "attributes": {
@@ -243,6 +264,31 @@
       }
     },
     {
+      "clientId": "policy-servicing",
+      "name": "policy-servicing",
+      "enabled": true,
+      "protocol": "openid-connect",
+      "publicClient": false,
+      "clientAuthenticatorType": "client-secret",
+      "secret": "${POLICY_SERVICING_CLIENT_SECRET}",
+      "standardFlowEnabled": false,
+      "implicitFlowEnabled": false,
+      "directAccessGrantsEnabled": false,
+      "serviceAccountsEnabled": true,
+      "fullScopeAllowed": false,
+      "defaultClientScopes": [
+        "members:read",
+        "policies:read",
+        "policies:write",
+        "members:write",
+        "comms:write"
+      ],
+      "optionalClientScopes": [],
+      "attributes": {
+        "access.token.lifespan": "600"
+      }
+    },
+    {
       "clientId": "dev-tester",
       "name": "dev-tester",
       "enabled": true,
@@ -290,6 +336,17 @@
           "consentRequired": false,
           "config": {
             "included.custom.audience": "comms",
+            "id.token.claim": "false",
+            "access.token.claim": "true"
+          }
+        },
+        {
+          "name": "aud-policy-servicing",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-audience-mapper",
+          "consentRequired": false,
+          "config": {
+            "included.custom.audience": "policy-servicing",
             "id.token.claim": "false",
             "access.token.claim": "true"
           }

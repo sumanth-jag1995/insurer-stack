@@ -7,5 +7,5 @@ COPY pyproject.toml uv.lock ./
 COPY packages/toolgate-idp ./packages/toolgate-idp
 COPY services/mcp-servers ./services/mcp-servers
 RUN uv sync --package toolgate-mcp-servers --frozen --no-dev
-EXPOSE 8101 8102 8103
+EXPOSE 8101 8102 8103 8104
 CMD ["python", "-m", "toolgate_mcp_servers.core_read"]
