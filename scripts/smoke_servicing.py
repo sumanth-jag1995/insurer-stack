@@ -41,8 +41,10 @@ def key() -> str:
     return str(uuid.uuid4())
 
 
-async def find_member(token: str) -> tuple[dict, dict, dict | None]:
-    """A seeded member with an active monthly policy whose refund isn't due.
+async def find_member(
+    token: str, *, monthly: bool = True, refund_due: bool = False
+) -> tuple[dict, dict, dict | None]:
+    """A seeded member with an active policy, by default monthly with no refund due.
 
     Returns their identity details, the verified record and the eligibility answer.
     A member who doesn't verify is returned at once, with no eligibility answer.
@@ -61,14 +63,15 @@ async def find_member(token: str) -> tuple[dict, dict, dict | None]:
         if not record["verified"]:
             return identity, record, None
         for policy in record["policies"]:
-            if policy["status"] != "active" or policy["payment_day"] is None:
+            paid_monthly = policy["payment_day"] is not None
+            if policy["status"] != "active" or paid_monthly != monthly:
                 continue
             terms = await call(
                 token,
                 "check_cancellation_eligibility",
                 {"policy_id": policy["policy_id"]},
             )
-            if not terms["refund_eligible"]:
+            if terms["refund_eligible"] == refund_due:
                 return identity, {**record, "policy": policy}, terms
     raise RuntimeError("no seeded member fits")
 
