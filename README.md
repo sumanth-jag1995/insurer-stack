@@ -55,7 +55,8 @@ uv run python scripts/smoke_admin.py
 `gen_dev_env.py` writes local secrets to `.env` and the Keycloak realm to `infra/keycloak/generated/`.
 Git ignores both. Run it before Compose. If Keycloak stops with `bind source path does not exist`
 or `Is a directory`, the realm file is missing: run `gen_dev_env.py` with the same options as before,
-plus `--add-missing`, then start again.
+plus `--add-missing`. Then run the two Compose commands of [Upgrading](#upgrading-from-v01) step 3:
+a plain `up` keeps the failed Keycloak container, which can't start.
 
 `smoke_a.py` checks the `core-read`, `core-write` and `comms` servers from end to end,
 `smoke_servicing.py` the policy servicing tools, and `smoke_admin.py` the reset (it needs both profiles).
@@ -284,6 +285,8 @@ About the hook:
 - When a turn hits the step limit, the calls of the last model message never run and get no event.
   The turn's `stop_reason` is `step_cap`.
 - Don't call `run()` while a conversation is using the same toolkit.
+- After a turn is cancelled or times out, open a new toolkit before the next conversation: a cancelled
+  call can occasionally break the shared connection, and later calls then fail with `ClosedResourceError`.
 
 For traces, attach OpenInference from outside; the package sets up no OpenTelemetry itself. Spans carry
 the name the model sees, with `_` for any character outside `A-Z a-z 0-9 _ -`. A gateway's
