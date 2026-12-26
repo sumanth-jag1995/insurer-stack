@@ -30,7 +30,6 @@ _SEQUENCES = "_sequences"  # also marks a schema as one of ours
 _TABLES = [table.name for table in Base.metadata.sorted_tables]
 _LOCK_KEY = 0x696E7375726572  # "insurer"
 _LOCK_WAIT = "5s"
-_SAVEPOINT = "before_changes"
 _SQL_ERRORS = (asyncpg.PostgresError, asyncpg.InterfaceError, OSError, TimeoutError)
 
 
@@ -52,6 +51,7 @@ class _Restore:
 
     conn: asyncpg.Connection
     xid: str
+    savepoint: str  # new each time, so fixture SQL can't go back to it
     sequences: list[tuple[str, int, bool]]  # as they were before it
 
 
@@ -268,6 +268,7 @@ async def _begin(conn: asyncpg.Connection) -> _Restore:
 
     The caller must end it, with COMMIT or ``_undo``.
     """
+    savepoint = f"before_changes_{secrets.token_hex(16)}"
     try:
         await conn.execute("BEGIN")
         await _set_lock_timeout(conn)
@@ -275,9 +276,12 @@ async def _begin(conn: asyncpg.Connection) -> _Restore:
         await conn.execute(f"TRUNCATE {', '.join(f'public.{t}' for t in _TABLES)}")
         # Read under the locks, so an ID committed while this waited is counted.
         restoring = _Restore(
-            conn, await _transaction_id(conn), await _read_sequences(conn)
+            conn,
+            await _transaction_id(conn),
+            savepoint,
+            await _read_sequences(conn),
         )
-        await conn.execute(f"SAVEPOINT {_SAVEPOINT}")
+        await conn.execute(f"SAVEPOINT {savepoint}")
     except BaseException:
         with suppress(*_SQL_ERRORS):
             await conn.execute("ROLLBACK", timeout=5)
@@ -290,7 +294,7 @@ async def _undo(restoring: _Restore) -> bool:
     conn = restoring.conn
     try:
         # A failed transaction answers nothing until it is rolled back.
-        await conn.execute(f"ROLLBACK TO SAVEPOINT {_SAVEPOINT}", timeout=5)
+        await conn.execute(f"ROLLBACK TO SAVEPOINT {restoring.savepoint}", timeout=5)
         if await _transaction_id(conn) != restoring.xid:
             return False
         # A rollback doesn't undo setval or nextval. The locks are still held here.

@@ -279,6 +279,17 @@ async def test_fixture_with_its_own_commit_is_refused(db, fixture_conn, sql):
     assert await dump(db) == base
 
 
+async def test_fixture_cannot_go_back_to_the_emptied_tables(db, fixture_conn):
+    # "before_changes" was once the name of every call's savepoint.
+    await db.execute(POSTCODE.format("ZZ1 1ZZ"))
+    before = await dump(db)
+    with pytest.raises(FixtureError, match='"before_changes" does not exist'):
+        await snapshots.load_fixture(
+            db, fixture_conn, "ROLLBACK TO SAVEPOINT before_changes"
+        )
+    assert await dump(db) == before
+
+
 @pytest.mark.parametrize("sql", ["SELECT pg_sleep(30)", "COPY callbacks FROM STDIN"])
 async def test_a_fixture_that_hangs_is_given_up(
     db, fixture_conn, connect, monkeypatch, sql
