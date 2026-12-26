@@ -1,6 +1,6 @@
 [project]
 name = "insurer-stack"
-version = "0.1.0"
+version = "0.2.0"
 description = "Shared synthetic insurer stack: mock API, MCP tool servers and servicing agent"
 requires-python = ">=3.12"
 dependencies = []
@@ -15,6 +15,7 @@ dev = [
     "httpx>=0.28.1",
     "opentelemetry-sdk>=1.45.1",
     "pyyaml>=6.0.3",
+    "openinference-instrumentation-langchain>=0.1.94",
 ]
 
 [tool.uv]

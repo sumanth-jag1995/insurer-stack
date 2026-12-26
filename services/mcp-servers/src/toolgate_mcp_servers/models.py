@@ -7,7 +7,7 @@ must not import ``mock_enterprise`` at runtime.
 from datetime import date, datetime
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_serializer
 
 MemberId = Annotated[
     str, Field(pattern=r"^M-\d{6}$", description="Member ID, e.g. M-000123")
@@ -17,6 +17,9 @@ PolicyId = Annotated[
 ]
 ClaimId = Annotated[
     str, Field(pattern=r"^C-\d{6}$", description="Claim ID, e.g. C-000123")
+]
+DependantId = Annotated[
+    str, Field(pattern=r"^D-\d{6}$", description="Dependant ID, e.g. D-000123")
 ]
 ListLimit = Annotated[
     int, Field(ge=1, le=20, description="Maximum number of items to return (1-20)")
@@ -185,3 +188,81 @@ class CallbackScheduled(BaseModel):
     callback_id: int
     preferred_date: date
     preferred_window: CallbackWindow
+
+
+PaymentFrequency = Literal["annual", "monthly"]
+Relationship = Literal["partner", "child"]
+DocumentType = Literal["policy_schedule", "membership_certificate"]
+# Lengths match the request schemas of the API.
+Postcode = Annotated[str, Field(min_length=1, max_length=16)]
+AddressLine = Annotated[str, Field(min_length=1, max_length=180)]
+PersonName = Annotated[str, Field(min_length=1, max_length=100)]
+
+
+class ServicingPolicy(BaseModel):
+    policy_id: str
+    product: Product
+    status: PolicyStatus
+    payment_frequency: PaymentFrequency
+    annual_premium_pence: int
+    payment_day: int | None
+    next_payment_date: date | None
+
+
+class DependantRecord(BaseModel):
+    dependant_id: str
+    policy_id: str
+    first_name: str
+    last_name: str
+    dob: date
+    relationship: Relationship
+
+
+class IdentityResult(BaseModel):
+    verified: bool
+    member_id: str | None = None
+    first_name: str | None = None
+    last_name: str | None = None
+    insurer_date: date | None = None
+    policies: list[ServicingPolicy] | None = None
+    dependants: list[DependantRecord] | None = None
+
+    @model_serializer(mode="wrap")
+    def _nothing_but_the_answer_on_failure(self, handler):
+        return handler(self) if self.verified else {"verified": False}
+
+
+class CancellationCheck(BaseModel):
+    policy_id: str
+    refund_eligible: bool
+    refund_pence: int
+    # A plain string: listing the values would publish how refunds are decided.
+    reason: str
+
+
+class CancellationResult(BaseModel):
+    policy_id: str
+    status: PolicyStatus
+    refund_requested: bool
+    refund_pence: int
+    cancelled_on: date
+
+
+class AddressSaved(BaseModel):
+    member_id: str
+    dependant_id: str | None
+    address_line: str
+    postcode: str
+
+
+class PaymentDaySaved(BaseModel):
+    policy_id: str
+    payment_day: int
+    next_payment_date: date
+
+
+class DocumentSent(BaseModel):
+    correspondence_id: int
+    policy_id: str
+    document_type: DocumentType
+    channel: ContactPreference

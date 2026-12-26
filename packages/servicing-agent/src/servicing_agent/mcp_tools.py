@@ -5,7 +5,8 @@ whose ``args_schema`` is the server's own JSON schema, so the model sees the
 real schema. The toolkit records which tools were called (real MCP names,
 success flags, the server URL and, for a call that raised instead of
 returning a result, the exception type) and nothing else: never arguments,
-never results.
+never results. A conversation with a tool-call hook receives arguments and
+raw results through its own :class:`TurnSink`, not through the toolkit.
 
 Bearer tokens are fetched per HTTP request (an :class:`httpx.Auth` that calls
 the token provider), so an episode outlives one token's lifetime as long as
@@ -25,6 +26,7 @@ import re
 import warnings
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
 from contextlib import AsyncExitStack
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from datetime import timedelta
 from typing import Any, Literal, Self
@@ -53,6 +55,37 @@ class ToolCallRecord:
     # result. Not part of equality, so ``ToolCallRecord(name, ok)`` compares.
     url: str | None = field(default=None, compare=False)
     failure: str | None = field(default=None, compare=False)
+
+
+@dataclass(frozen=True)
+class RawOutcome:
+    """What one dispatched call gave, before it is worded for the model."""
+
+    tool_call_id: str | None
+    name: str  # the real MCP tool name
+    args: dict[str, Any]
+    text: str  # empty when the call raised instead of returning a result
+    is_error: bool
+    failure: str | None = None
+
+
+@dataclass
+class TurnSink:
+    """Collects the calls of one conversation turn, in finishing order.
+    Arguments and results are kept only when ``keep_outcomes`` is set."""
+
+    keep_outcomes: bool
+    records: list[ToolCallRecord] = field(default_factory=list)
+    outcomes: list[RawOutcome] = field(default_factory=list)
+
+    def take_outcomes(self) -> list[RawOutcome]:
+        taken, self.outcomes = self.outcomes, []
+        return taken
+
+
+# The turn that the current task belongs to. LangGraph runs each tool in a
+# copy of the caller's context, so turns running at once do not mix.
+TURN_SINK: ContextVar[TurnSink | None] = ContextVar("turn_sink", default=None)
 
 
 @dataclass(frozen=True)
@@ -93,16 +126,20 @@ def sanitise_tool_names(names: Sequence[str]) -> list[str]:
     return out
 
 
-def result_text(result: CallToolResult) -> str:
-    """Text for the model: text blocks joined, else structured content as
-    JSON; ``Tool error: `` prefix for an error result; at most 8000 chars."""
+def raw_result_text(result: CallToolResult) -> str:
+    """Text blocks joined, else structured content as JSON; never cut."""
     texts = [b.text for b in result.content if isinstance(b, TextContent)]
     if texts:
-        body = "\n".join(texts)
-    elif result.structuredContent is not None:
-        body = json.dumps(result.structuredContent)
-    else:
-        body = ""
+        return "\n".join(texts)
+    if result.structuredContent is not None:
+        return json.dumps(result.structuredContent)
+    return ""
+
+
+def result_text(result: CallToolResult) -> str:
+    """Text for the model: the raw text, with a ``Tool error: `` prefix for an
+    error result; at most 8000 chars."""
+    body = raw_result_text(result)
     if result.isError:
         body = f"Tool error: {body}"
     return body[:MAX_RESULT_CHARS]
@@ -126,20 +163,20 @@ class McpTool(BaseTool):
     so names such as ``self``, ``config`` or ``run_manager`` cannot collide
     with LangChain's own parameters."""
 
-    mcp_call: Callable[[dict[str, Any]], Awaitable[str]]
+    mcp_call: Callable[[dict[str, Any], str | None], Awaitable[str]]
 
     def _to_args_and_kwargs(
         self, tool_input: str | dict[str, Any], tool_call_id: str | None
     ) -> tuple[tuple[Any, ...], dict[str, Any]]:
         if not isinstance(tool_input, dict):
             raise TypeError("tool arguments must be a JSON object")
-        return (dict(tool_input),), {}
+        return (dict(tool_input), tool_call_id), {}
 
     def _run(self, *args: Any, **kwargs: Any) -> str:
         raise NotImplementedError("MCP tools are async only")
 
     async def _arun(self, *args: Any, **kwargs: Any) -> str:
-        return await self.mcp_call(args[0])
+        return await self.mcp_call(args[0], args[1])
 
 
 class McpToolkit:
@@ -168,6 +205,10 @@ class McpToolkit:
     def real_name(self, exposed_name: str) -> str:
         return self._real_names[exposed_name]
 
+    def display_name(self, requested_name: str) -> str:
+        """The real MCP name, or the name as given when no such tool exists."""
+        return self._real_names.get(requested_name, requested_name)
+
     def _add_tools(self, entries: list[tuple[str, ClientSession, Tool]]) -> None:
         exposed = sanitise_tool_names([tool.name for _, _, tool in entries])
         url_of: dict[str, str] = {}
@@ -190,15 +231,41 @@ class McpToolkit:
 
     def _caller(
         self, session: ClientSession, real_name: str, url: str
-    ) -> Callable[[dict[str, Any]], Awaitable[str]]:
-        async def call(arguments: dict[str, Any]) -> str:
+    ) -> Callable[[dict[str, Any], str | None], Awaitable[str]]:
+        def record(
+            sink: TurnSink | None,
+            entry: ToolCallRecord,
+            tool_call_id: str | None,
+            arguments: dict[str, Any],
+            result: CallToolResult | None,
+        ) -> None:
+            self._calls.append(entry)
+            if sink is None:
+                return
+            sink.records.append(entry)
+            if sink.keep_outcomes:
+                sink.outcomes.append(
+                    RawOutcome(
+                        tool_call_id=tool_call_id,
+                        name=real_name,
+                        args=arguments,
+                        text="" if result is None else raw_result_text(result),
+                        is_error=not entry.ok,
+                        failure=entry.failure,
+                    )
+                )
+
+        async def call(arguments: dict[str, Any], tool_call_id: str | None) -> str:
+            sink = TURN_SINK.get()
             try:
                 result = await session.call_tool(real_name, arguments=arguments)
             except Exception as exc:  # noqa: BLE001 - shown to the model as text
                 failure = type(_leaf(exc)).__name__
-                self._calls.append(ToolCallRecord(real_name, False, url, failure))
+                entry = ToolCallRecord(real_name, False, url, failure)
+                record(sink, entry, tool_call_id, arguments, None)
                 return f"Tool error: the call failed ({failure})"
-            self._calls.append(ToolCallRecord(real_name, not result.isError, url))
+            entry = ToolCallRecord(real_name, not result.isError, url)
+            record(sink, entry, tool_call_id, arguments, result)
             return result_text(result)
 
         return call

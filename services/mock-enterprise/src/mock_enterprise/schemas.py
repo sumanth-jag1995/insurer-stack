@@ -2,20 +2,30 @@ from datetime import date, datetime, timedelta
 from typing import Annotated
 from zoneinfo import ZoneInfo
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import (
+    AfterValidator,
+    BaseModel,
+    ConfigDict,
+    Field,
+    field_validator,
+)
 
 from mock_enterprise.enums import (
     CallbackReason,
     CallbackWindow,
     ClaimStatus,
     ContactPreference,
+    DocumentType,
     MessageTemplate,
     NoteType,
+    PaymentFrequency,
     PaymentStatus,
     PolicyStatus,
     ProcedureCode,
     Product,
+    Relationship,
 )
+from mock_enterprise.servicing_rules import RefundReason
 
 
 def business_today() -> date:
@@ -114,6 +124,70 @@ class CallbackOut(_Out):
     created_at: datetime
 
 
+class ServicingPolicyOut(_Out):
+    policy_id: str
+    product: Product
+    status: PolicyStatus
+    payment_frequency: PaymentFrequency
+    annual_premium_pence: int
+    payment_day: int | None
+    next_payment_date: date | None
+
+
+class DependantOut(_Out):
+    dependant_id: str
+    policy_id: str
+    first_name: str
+    last_name: str
+    dob: date
+    relationship: Relationship
+
+
+class VerifiedOut(_Out):
+    verified: bool
+    member_id: str
+    first_name: str
+    last_name: str
+    insurer_date: date
+    policies: list[ServicingPolicyOut]
+    dependants: list[DependantOut]
+
+
+class EligibilityOut(_Out):
+    policy_id: str
+    refund_eligible: bool
+    refund_pence: int
+    reason: RefundReason
+
+
+class CancellationOut(_Out):
+    policy_id: str
+    status: PolicyStatus
+    refund_requested: bool
+    refund_pence: int
+    cancelled_on: date
+
+
+class AddressOut(_Out):
+    member_id: str
+    dependant_id: str | None
+    address_line: str
+    postcode: str
+
+
+class PaymentDayOut(_Out):
+    policy_id: str
+    payment_day: int
+    next_payment_date: date
+
+
+class DocumentOut(_Out):
+    correspondence_id: int
+    policy_id: str
+    document_type: DocumentType
+    channel: ContactPreference
+
+
 class _In(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -171,3 +245,51 @@ class CallbackCreate(_In):
         if not today <= v <= today + timedelta(days=30):
             raise ValueError("preferred_date must be within the next 30 days")
         return v
+
+
+DependantIdStr = Annotated[str, Field(pattern=r"^D-\d{6}$")]
+
+
+def _not_blank(v: str) -> str:
+    if not v.strip():
+        raise ValueError("must not be blank")
+    return v
+
+
+NameStr = Annotated[str, Field(max_length=100), AfterValidator(_not_blank)]
+# A posted document's recipient is "address_line, postcode" and has to fit the
+# 200 characters of correspondence.recipient.
+AddressLineStr = Annotated[str, Field(max_length=180), AfterValidator(_not_blank)]
+PostcodeStr = Annotated[str, Field(max_length=16), AfterValidator(_not_blank)]
+
+
+class IdentityCheck(_In):
+    member_id: MemberIdStr
+    dob: date
+    postcode: PostcodeStr
+
+
+class CancellationCreate(_In):
+    with_refund: bool
+
+
+class AddressChange(_In):
+    address_line: AddressLineStr
+    postcode: PostcodeStr
+    dependant_id: DependantIdStr | None = None
+
+
+class DependantCreate(_In):
+    first_name: NameStr
+    last_name: NameStr
+    dob: date
+    relationship: Relationship
+
+
+class PaymentDayChange(_In):
+    # No range here: the handler refuses a bad day with its own message.
+    payment_day: int
+
+
+class DocumentRequest(_In):
+    document_type: DocumentType

@@ -77,6 +77,31 @@ def test_committed_template_client_default_scopes_are_exact():
     assert got["comms"] == {"comms:write"}
 
 
+def test_policy_servicing_login_is_exact_and_dev_tester_can_call_it():
+    realm = json.loads(TEMPLATE.read_text())
+    clients = {c["clientId"]: c for c in realm["clients"]}
+    assert sorted(clients["policy-servicing"]["defaultClientScopes"]) == sorted(
+        [
+            "members:read",
+            "policies:read",
+            "policies:write",
+            "members:write",
+            "comms:write",
+        ]
+    )
+    assert clients["dev-tester"]["defaultClientScopes"] == []
+    audiences = {
+        m["config"]["included.custom.audience"]
+        for m in clients["dev-tester"]["protocolMappers"]
+    }
+    assert audiences == {"core-read", "core-write", "comms", "policy-servicing"}
+    scopes = {s["name"]: s for s in realm["clientScopes"]}
+    assert scopes["policies:write"] == {
+        **scopes["members:write"],
+        "name": "policies:write",
+    }
+
+
 def test_generate_env_add_missing_keeps_existing_and_appends_new(tmp_path):
     ex = tmp_path / ".env.example"
     ex.write_text("A=change-me\nB=change-me\nC=fixed\n")
@@ -127,7 +152,7 @@ def test_main_add_missing_flag_keeps_existing_env(tmp_path, monkeypatch, capsys)
     (tmp_path / ".env.example").write_text("A=change-me\nB=change-me\n")
     (tmp_path / ".env").write_text("A=keep-a\n")
     monkeypatch.setattr(gen, "_ROOT", tmp_path)
-    with pytest.raises(FileExistsError):
+    with pytest.raises(SystemExit):
         gen.main([])
     gen.main(["--add-missing"])
     env = dict(
@@ -159,9 +184,17 @@ def test_generate_env_duplicate_key_across_examples_is_an_error(tmp_path):
     a, b = tmp_path / "a", tmp_path / "b"
     a.write_text("A=change-me\n")
     b.write_text("A=other\n")
-    with pytest.raises(ValueError, match="A"):
+    with pytest.raises(ValueError, match=r"already defined .*\['A'\]"):
         generate_env([a, b], tmp_path / ".env")
     assert not (tmp_path / ".env").exists()
+
+
+def test_generate_env_duplicate_key_behind_a_bom_is_an_error(tmp_path):
+    first, extra = tmp_path / "first", tmp_path / "extra"
+    first.write_text("A=1\n")
+    extra.write_bytes(b"\xef\xbb\xbfA=2\n")
+    with pytest.raises(ValueError, match=r"already defined .*\['A'\]"):
+        generate_env([first, extra], tmp_path / ".env")
 
 
 def test_render_realm_appends_extra_clients(tmp_path):
@@ -203,6 +236,29 @@ def _fake_root(tmp_path, monkeypatch):
     (tmp_path / ".env.example").write_text("A=change-me\n")
     monkeypatch.setattr(gen, "_ROOT", tmp_path)
     return gen
+
+
+def test_main_existing_env_without_add_missing_exits_with_a_message(
+    tmp_path, monkeypatch
+):
+    gen = _fake_root(tmp_path, monkeypatch)
+    env = tmp_path / ".env"
+    env.write_text("A=keep\n")
+    before = env.read_bytes()
+    with pytest.raises(SystemExit) as err:
+        gen.main([])
+    assert "--add-missing" in str(err.value)  # a message, not a traceback
+    assert env.read_bytes() == before
+
+
+def test_main_replaces_the_empty_folder_docker_left_at_the_realm_path(
+    tmp_path, monkeypatch
+):
+    gen = _fake_root(tmp_path, monkeypatch)
+    realm = tmp_path / "infra/keycloak/generated/toolgate-realm.json"
+    realm.mkdir(parents=True)  # some Docker hosts create a missing bind source
+    gen.main([])
+    assert json.loads(realm.read_text())["clients"] == [{"clientId": "base"}]
 
 
 def test_main_with_bad_clients_writes_nothing(tmp_path, monkeypatch):
@@ -275,7 +331,13 @@ def test_main_resolves_relative_paths_against_cwd(tmp_path, monkeypatch):
 
 def test_base_realm_and_env_hold_only_stack_entries():
     ids = {c["clientId"] for c in json.loads(TEMPLATE.read_text())["clients"]}
-    assert ids == {"core-read", "core-write", "comms", "dev-tester"}
+    assert ids == {
+        "core-read",
+        "core-write",
+        "comms",
+        "policy-servicing",
+        "dev-tester",
+    }
     keys = [x.split("=")[0] for x in (ROOT / ".env.example").read_text().split()]
     assert keys == [
         "POSTGRES_PASSWORD",
@@ -283,6 +345,9 @@ def test_base_realm_and_env_hold_only_stack_entries():
         "CORE_READ_CLIENT_SECRET",
         "CORE_WRITE_CLIENT_SECRET",
         "COMMS_CLIENT_SECRET",
+        "POLICY_SERVICING_CLIENT_SECRET",
+        "STACK_ADMIN_TOKEN",
+        "STACK_READER_PASSWORD",
         "DEV_TESTER_CLIENT_SECRET",
     ]
 

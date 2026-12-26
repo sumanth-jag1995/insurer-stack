@@ -26,6 +26,7 @@ services:
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?run scripts/gen_dev_env.py}
     ports:
       - "127.0.0.1:5432:5432"
+    networks: [default, admin-db]
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U postgres -d toolgate"]
       interval: 3s
@@ -42,7 +43,13 @@ services:
       KC_HOSTNAME: http://localhost:8080
       KC_HOSTNAME_BACKCHANNEL_DYNAMIC: "true"
     volumes:
-      - ./keycloak/generated:/opt/keycloak/data/import:ro
+      # The file, not its folder: a realm that was never generated stops the start.
+      - type: bind
+        source: ./keycloak/generated/toolgate-realm.json
+        target: /opt/keycloak/data/import/toolgate-realm.json
+        read_only: true
+        bind:
+          create_host_path: false
     ports:
       - "127.0.0.1:8080:8080"
     healthcheck:
@@ -116,3 +123,49 @@ services:
     command: ["python", "-m", "toolgate_mcp_servers.comms"]
     ports:
       - "127.0.0.1:8103:8103"
+
+  # Off by default: start it with `--profile servicing`.
+  policy-servicing:
+    <<: *mcp-server
+    profiles: [servicing]
+    environment:
+      <<: *mcp-env
+      CLIENT_ID: policy-servicing
+      CLIENT_SECRET: ${POLICY_SERVICING_CLIENT_SECRET:?run scripts/gen_dev_env.py}
+    command: ["python", "-m", "toolgate_mcp_servers.policy_servicing"]
+    ports:
+      - "127.0.0.1:8104:8104"
+
+  # Off by default: start it with `--profile admin`. For test harnesses only; it can
+  # rewrite the insurer, so no other service may join its network or get its token.
+  admin:
+    build:
+      context: ..
+      dockerfile: services/mock-enterprise/Dockerfile
+    profiles: [admin]
+    environment:
+      DATABASE_URL: postgresql+asyncpg://postgres:${POSTGRES_PASSWORD}@postgres:5432/toolgate
+      ADMIN_TOKEN: ${STACK_ADMIN_TOKEN:?run scripts/gen_dev_env.py}
+      READER_DB_PASSWORD: ${STACK_READER_PASSWORD:?run scripts/gen_dev_env.py}
+    command: ["python", "-m", "mock_enterprise.admin_app"]
+    ports:
+      - "127.0.0.1:8010:8010"
+    networks: [admin-db]
+    depends_on:
+      postgres:
+        condition: service_healthy
+      mock-api:
+        condition: service_healthy
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - import socket; socket.create_connection(('127.0.0.1', 8010), 2).close()
+      interval: 3s
+      timeout: 3s
+      retries: 20
+
+networks:
+  # Not internal: that would stop admin's port being published on the host.
+  admin-db:

@@ -4,9 +4,11 @@ import argparse
 import asyncio
 import random
 import string
+import sys
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 
+import asyncpg
 from faker import Faker
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -35,6 +37,7 @@ from mock_enterprise.models import (
     Payment,
     Policy,
 )
+from mock_enterprise.seed_servicing import servicing_rows
 
 # Fixed reference "now" so seeded timestamps never depend on the wall clock.
 REFERENCE_NOW = datetime(2026, 1, 15, 12, 0, tzinfo=UTC)
@@ -63,6 +66,9 @@ _MAJOR = {
     ProcedureCode.KNEE_ARTHROSCOPY,
 }
 _TRUNCATE_ORDER = [
+    "cancellations",
+    "dependants",
+    "policy_billing",
     "idempotency_records",
     "callbacks",
     "correspondence",
@@ -277,6 +283,13 @@ async def seed(
             counts["callbacks"] += 1
 
     _add_canary(pending, counts)
+    pending.extend(
+        servicing_rows(
+            [r for r in pending if isinstance(r, Member)],
+            [r for r in pending if isinstance(r, Policy)],
+            rng_seed,
+        )
+    )
     await _insert_ordered(session, pending)
     await session.commit()
     return SeedSummary(**counts)
@@ -373,14 +386,29 @@ async def _insert_ordered(session: AsyncSession, rows: list[Base]) -> None:
 async def _main(reset: bool, members: int) -> None:
     from mock_enterprise.db import create_schema, make_engine, make_sessionmaker
     from mock_enterprise.settings import Settings
+    from mock_enterprise.snapshots import (
+        driver_connection,
+        exclusive,
+        save_fresh_base,
+    )
 
     engine = make_engine(Settings().database_url)
-    if reset:
-        async with engine.begin() as conn:
-            await conn.run_sync(Base.metadata.drop_all)
-    await create_schema(engine)
-    async with make_sessionmaker(engine)() as session:
-        print(await seed(session, members=members))
+    # Held throughout, so no reset can land between the seed and its snapshot.
+    async with driver_connection(engine) as conn, exclusive(conn, wait="2min"):
+        if reset:
+            async with engine.begin() as schema_conn:
+                await schema_conn.run_sync(Base.metadata.drop_all)
+        await create_schema(engine)
+        async with make_sessionmaker(engine)() as session:
+            print(await seed(session, members=members))
+        try:
+            await save_fresh_base(conn)
+        except asyncpg.InsufficientPrivilegeError as exc:
+            print(
+                "WARNING: snapshots are unavailable, so the admin service can't reset "
+                f"this database ({exc}). Everything else works.",
+                file=sys.stderr,
+            )
     await engine.dispose()
 
 

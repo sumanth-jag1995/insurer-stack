@@ -21,10 +21,12 @@ from mock_enterprise.enums import (
     ClaimStatus,
     ContactPreference,
     NoteType,
+    PaymentFrequency,
     PaymentStatus,
     PolicyStatus,
     ProcedureCode,
     Product,
+    Relationship,
 )
 
 
@@ -44,6 +46,8 @@ class Base(DeclarativeBase):
 
 # Claim IDs created via the API (C-800000...) sit above the seeded range.
 claim_id_seq = Sequence("claim_id_seq", start=800000, metadata=Base.metadata)
+# Dependant IDs created via the API (D-800000...) sit above the seeded range.
+dependant_id_seq = Sequence("dependant_id_seq", start=800000, metadata=Base.metadata)
 
 
 class Member(Base):
@@ -151,4 +155,39 @@ class IdempotencyRecord(Base):
     request_hash: Mapped[str] = mapped_column(String(64))
     response_json: Mapped[str] = mapped_column(Text)
     status_code: Mapped[int] = mapped_column(Integer)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class PolicyBilling(Base):
+    __tablename__ = "policy_billing"
+    policy_id: Mapped[str] = mapped_column(
+        ForeignKey("policies.policy_id"), primary_key=True
+    )
+    frequency: Mapped[PaymentFrequency] = mapped_column(_enum(PaymentFrequency))
+    annual_premium_pence: Mapped[int] = mapped_column(BigInteger)
+    # Day of the month the payment is taken; null for annual payers.
+    payment_day: Mapped[int | None] = mapped_column(Integer, nullable=True)
+
+
+class Dependant(Base):
+    __tablename__ = "dependants"
+    dependant_id: Mapped[str] = mapped_column(String(16), primary_key=True)
+    policy_id: Mapped[str] = mapped_column(ForeignKey("policies.policy_id"))
+    first_name: Mapped[str] = mapped_column(String(100))
+    last_name: Mapped[str] = mapped_column(String(100))
+    dob: Mapped[date] = mapped_column(Date)
+    relationship: Mapped[Relationship] = mapped_column(_enum(Relationship))
+    address_line: Mapped[str] = mapped_column(String(300))
+    postcode: Mapped[str] = mapped_column(String(16))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class Cancellation(Base):
+    __tablename__ = "cancellations"
+    policy_id: Mapped[str] = mapped_column(
+        ForeignKey("policies.policy_id"), primary_key=True
+    )
+    refund_requested: Mapped[bool] = mapped_column(Boolean)
+    refund_pence: Mapped[int] = mapped_column(BigInteger)
+    cancelled_on: Mapped[date] = mapped_column(Date)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))

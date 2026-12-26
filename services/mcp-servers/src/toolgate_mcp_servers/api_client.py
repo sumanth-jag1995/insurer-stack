@@ -135,6 +135,10 @@ class ApiClient:
             "POST", path, json=json, headers={"Idempotency-Key": idempotency_key}
         )
 
+    async def post_query(self, path: str, json: dict) -> Any:
+        """A POST that reads only, so it carries no idempotency key."""
+        return await self._request("POST", path, json=json)
+
     async def put(self, path: str, json: dict, idempotency_key: str) -> Any:
         return await self._request(
             "PUT", path, json=json, headers={"Idempotency-Key": idempotency_key}
