@@ -79,7 +79,10 @@ def test_generate_env_duplicate_key_behind_a_bom_is_an_error(tmp_path):
 ```python
 # tests/test_smoke_lib.py
 def test_env_file_arg_defaults_to_repo_env_and_accepts_a_path(tmp_path): ...
-def test_read_env_key_names_the_key_and_never_a_value(tmp_path): ...   # missing key -> SystemExit
+def test_read_env_key_names_the_key_and_never_a_value(
+    tmp_path,
+): ...  # missing key -> SystemExit
+
 
 # tests/test_compose.py  (yaml.safe_load of infra/docker-compose.yml)
 def test_keycloak_mounts_the_realm_file_and_never_creates_it():
