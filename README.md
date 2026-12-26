@@ -64,7 +64,7 @@ They read their logins from `.env` in the stack root. If your env file is elsewh
 as for a project that fetched the stack, pass it:
 
 ```bash
-uv run --directory .stack python scripts/smoke_a.py --env-file "$PWD/.env"
+uv run --directory .stack --all-packages python scripts/smoke_a.py --env-file "$PWD/.env"
 ```
 
 To stop and remove the stack, give `down` the same `--profile` flags as `up`.
@@ -73,6 +73,10 @@ To stop and remove the stack, give `down` the same `--profile` flags as `up`.
 
 Every project must do this once, even if it never turns on the new profiles:
 Compose refuses to start until the new keys are in the env file.
+
+Even with the new profiles off, the upgrade adds an `admin-db` network, recreates the Postgres
+container and adds a `snap_base` schema to the database. The Compose file declares no volume for
+Postgres, so back up anything of your own in that database first.
 
 1. Check out `v0.2.0` and run `uv sync --all-packages`.
 2. Add the new keys and render the realm again. A project with its own env file or clients
@@ -194,6 +198,11 @@ A project's own client needs an audience mapper for `policy-servicing`, as in th
 the history, and `on_tool_call` receives every tool call with its arguments and raw result.
 `MEMBER_PROMPT` is for talking to a member; the default prompt is for helping a colleague.
 
+`MEMBER_PROMPT` tells the agent to use the insurer's fixed date for every deadline, but
+`schedule_callback` (`comms`) and `log_claim` (`core-write`) check the real date. If your agent also
+has those tools, add a line to the prompt that gives the real date for them. Otherwise it may ask for
+callback dates that are refused.
+
 This example needs the `servicing` profile. Save it as `example.py` next to a `models.yaml`:
 
 ```yaml
@@ -263,9 +272,15 @@ About the hook:
   whole conversation; `position` is the place within it. Calls in one step were all asked for before
   any of their results were seen.
 - `result_text` is what the server returned, uncut. An exception raised by the hook reaches the caller
-  of `send()` and closes the conversation.
+  of `send()` and closes the conversation. If the turn was being cancelled, the cancellation reaches
+  the caller instead, with the hook's exception as its `__cause__`.
 - A call that was cut off has `failure` set to `CancelledError` or another exception name. Its result
   is unknown, and the insurer may have acted on it.
+- **An insurer outage has no `failure`.** If the insurer's API is down, times out, answers with a 5xx
+  or refuses the tool server's login, the event has `is_error=True`, `failure=None` and this
+  `result_text`: `Error executing tool <name>: enterprise API unavailable, retry later`.
+  Count it as an infrastructure error, not the agent's mistake. A change that timed out may still
+  have been applied.
 - When a turn hits the step limit, the calls of the last model message never run and get no event.
   The turn's `stop_reason` is `step_cap`.
 - Don't call `run()` while a conversation is using the same toolkit.
@@ -302,8 +317,8 @@ admin() {
   return $rc
 }
 
-admin fixtures '{"name": "due-tomorrow", "sql": "UPDATE policy_billing SET payment_day = 16 WHERE payment_day IS NOT NULL"}'
-admin snapshot '{"name": "due-tomorrow"}'
+admin fixtures '{"name": "due-tomorrow", "sql": "UPDATE policy_billing SET payment_day = 16 WHERE payment_day IS NOT NULL"}' &&
+  admin snapshot '{"name": "due-tomorrow"}'
 # ... run your agent ...
 admin reset '{"name": "due-tomorrow"}'
 admin reset '{"name": "base"}'
@@ -318,6 +333,10 @@ admin reset '{"name": "base"}'
 - Names use `a-z 0-9 _ -`, start with a letter or digit, and have up to 40 characters. `base` is the
   freshly seeded state and can't be replaced. Restarting `mock-api` reseeds and drops the other snapshots.
 - **Stop your agent first.** These are exact only when no API request is in flight.
+- A policy you add needs a `policy_billing` row as well. Without one, `verify_identity` leaves the
+  policy out, and refund checks, refunds and payment date changes fail as if the insurer were down.
+- A renewal date more than a year after 15 January 2026 counts as a policy that has just renewed,
+  so cancelling gives the refund for the first 14 days.
 - A `503` saying the state is unknown means: reset before going on.
 - If a fixture's database connection is lost, or the fixture ends its own transaction, the database
   is left at `base`.
@@ -331,6 +350,10 @@ on `127.0.0.1:5432` as `insurer_reader`, with `STACK_READER_PASSWORD` from `.env
 creates it. It can read any table that the insurer's database login creates in `public`, now or later,
 and the login that runs fixtures can write them. Neither has rights in other schemas of yours, such as
 Toolgate's `gateway`.
+
+End your read before you reset or load a fixture. An open transaction that has read these tables
+blocks both, and they fail with a `503` saying the database is busy. psycopg opens a transaction at
+the first `SELECT`, so commit, close the connection or use autocommit.
 
 ## Who uses it
 
