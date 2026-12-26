@@ -41,7 +41,15 @@ uv run python scripts/smoke_a.py
 ```
 
 `gen_dev_env.py` writes local secrets to `.env` and the Keycloak realm to `infra/keycloak/generated/`.
-Git ignores both. `smoke_a.py` checks the three MCP servers from end to end.
+Git ignores both. Run it before Compose. If Keycloak stops with `bind source path does not exist`
+or `Is a directory`, the realm file is missing: run `gen_dev_env.py --add-missing`, then start again.
+`smoke_a.py` checks the three MCP servers from end to end.
+It reads the `dev-tester` secret from `.env` in the stack root. If your env file is elsewhere,
+as for a project that fetched the stack, pass it:
+
+```bash
+uv run --directory .stack python scripts/smoke_a.py --env-file "$PWD/.env"
+```
 
 ## Project logins
 
@@ -71,6 +79,8 @@ Without it, the script refuses to replace an existing env file.
 The realm is always written to `infra/keycloak/generated/toolgate-realm.json` in the stack.
 
 The clients file is a JSON list of Keycloak client objects. Each needs a unique `clientId`.
+A client needs an audience mapper for each server it calls, because a server refuses a token
+that does not name it. The example below calls `core-read`.
 A `${KEY}` in it is replaced with the value of that key from the env file.
 Such a value must be unquoted and use only `A-Z a-z 0-9 . _ ~ + / = -`:
 
@@ -83,7 +93,20 @@ Such a value must be unquoted and use only `A-Z a-z 0-9 . _ ~ + / = -`:
     "serviceAccountsEnabled": true,
     "standardFlowEnabled": false,
     "fullScopeAllowed": false,
-    "defaultClientScopes": []
+    "defaultClientScopes": [],
+    "protocolMappers": [
+      {
+        "name": "aud-core-read",
+        "protocol": "openid-connect",
+        "protocolMapper": "oidc-audience-mapper",
+        "consentRequired": false,
+        "config": {
+          "included.custom.audience": "core-read",
+          "id.token.claim": "false",
+          "access.token.claim": "true"
+        }
+      }
+    ]
   }
 ]
 ```

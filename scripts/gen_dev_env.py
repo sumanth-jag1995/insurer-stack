@@ -59,7 +59,7 @@ def _example_lines(examples: Sequence[Path]) -> list[str]:
     lines: list[str] = []
     seen: set[str] = set()
     for example in examples:
-        text = example.read_text()
+        text = example.read_text(encoding="utf-8-sig")  # a BOM would hide a key
         keys = set(_pairs(text))
         if seen & keys:
             raise ValueError(
@@ -170,6 +170,8 @@ def _realm_text(
 
 def _write_realm(out: Path, text: str) -> None:
     out.parent.mkdir(parents=True, exist_ok=True)
+    if out.is_dir():  # Docker may create one when Compose starts before this script
+        out.rmdir()  # only removes it if empty
     out.write_text(text)
 
 
@@ -217,7 +219,13 @@ def main(argv: list[str] | None = None) -> None:
     )
     keycloak = _ROOT / "infra" / "keycloak"
     realm_out = keycloak / "generated" / "toolgate-realm.json"
-    env, env_text = _plan_env(examples, env_out, add_missing=args.add_missing)
+    try:
+        env, env_text = _plan_env(examples, env_out, add_missing=args.add_missing)
+    except FileExistsError:
+        raise SystemExit(
+            f"{env_out} already exists; pass --add-missing to keep it "
+            "and append only new keys"
+        ) from None
     realm_text = _realm_text(
         keycloak / "toolgate-realm.template.json", env, extra_clients
     )

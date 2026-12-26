@@ -42,7 +42,13 @@ services:
       KC_HOSTNAME: http://localhost:8080
       KC_HOSTNAME_BACKCHANNEL_DYNAMIC: "true"
     volumes:
-      - ./keycloak/generated:/opt/keycloak/data/import:ro
+      # The file, not its folder: a realm that was never generated stops the start.
+      - type: bind
+        source: ./keycloak/generated/toolgate-realm.json
+        target: /opt/keycloak/data/import/toolgate-realm.json
+        read_only: true
+        bind:
+          create_host_path: false
     ports:
       - "127.0.0.1:8080:8080"
     healthcheck:
