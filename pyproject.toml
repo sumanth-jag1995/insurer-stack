@@ -1,6 +1,6 @@
 [project]
 name = "insurer-stack"
-version = "0.2.0"
+version = "0.3.0"
 description = "Shared synthetic insurer stack: mock API, MCP tool servers and servicing agent"
 requires-python = ">=3.12"
 dependencies = []
