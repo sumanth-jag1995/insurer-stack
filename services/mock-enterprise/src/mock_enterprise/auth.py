@@ -17,6 +17,10 @@ SCOPES = (
     "claims:write",
     "members:write",
     "comms:write",
+    "documents:read",
+    "documents:write",
+    "documents:original",
+    "payments:write",
 )
 
 _bearer = HTTPBearer(auto_error=False)

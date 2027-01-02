@@ -44,6 +44,15 @@ class DocumentRefused(Exception):
     """Why a file isn't accepted, in words that are safe to show the caller."""
 
 
+def storable(text: str) -> bool:
+    """Whether the database can hold it: no NUL and no lone surrogate."""
+    try:
+        text.encode("utf-8")
+    except UnicodeEncodeError:
+        return False
+    return "\x00" not in text
+
+
 @dataclass(frozen=True)
 class PdfText:
     text: str
@@ -154,13 +163,7 @@ def extract_pdf(data: bytes) -> PdfText:
         raise DocumentRefused(_UNREADABLE) from exc
 
     text = "\n".join(found)
-    try:
-        text.encode("utf-8")
-    except UnicodeEncodeError:
-        storable = False
-    else:
-        storable = "\x00" not in text
-    if not storable:
+    if not storable(text):
         raise DocumentRefused("the PDF has text that can't be stored")
     return PdfText(text=text, pages=pages)
 

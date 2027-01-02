@@ -8,7 +8,9 @@ from sqlalchemy import (
     DateTime,
     Enum,
     ForeignKey,
+    Index,
     Integer,
+    LargeBinary,
     Sequence,
     String,
     Text,
@@ -20,6 +22,7 @@ from mock_enterprise.enums import (
     CallbackWindow,
     ClaimStatus,
     ContactPreference,
+    HoldReason,
     NoteType,
     PaymentFrequency,
     PaymentStatus,
@@ -48,6 +51,7 @@ class Base(DeclarativeBase):
 claim_id_seq = Sequence("claim_id_seq", start=800000, metadata=Base.metadata)
 # Dependant IDs created via the API (D-800000...) sit above the seeded range.
 dependant_id_seq = Sequence("dependant_id_seq", start=800000, metadata=Base.metadata)
+document_id_seq = Sequence("document_id_seq", start=800000, metadata=Base.metadata)
 
 
 class Member(Base):
@@ -191,3 +195,45 @@ class Cancellation(Base):
     refund_pence: Mapped[int] = mapped_column(BigInteger)
     cancelled_on: Mapped[date] = mapped_column(Date)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class Document(Base):
+    __tablename__ = "documents"
+    document_id: Mapped[str] = mapped_column(String(16), primary_key=True)
+    claim_id: Mapped[str] = mapped_column(ForeignKey("claims.claim_id"))
+    file_name: Mapped[str] = mapped_column(String(100))
+    content: Mapped[bytes] = mapped_column(LargeBinary)
+    text: Mapped[str] = mapped_column(Text)
+    pages: Mapped[int] = mapped_column(Integer)
+    uploaded_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class PaymentHold(Base):
+    __tablename__ = "payment_holds"
+    hold_id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    claim_id: Mapped[str] = mapped_column(ForeignKey("claims.claim_id"))
+    reason: Mapped[HoldReason] = mapped_column(_enum(HoldReason))
+    placed_by: Mapped[str] = mapped_column(String(64))
+    placed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    released_by: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    released_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+
+
+# A claim has at most one hold that hasn't been released.
+Index(
+    "uq_payment_holds_active",
+    PaymentHold.claim_id,
+    unique=True,
+    postgresql_where=PaymentHold.released_at.is_(None),
+)
+
+
+class ClaimVerification(Base):
+    __tablename__ = "claim_verifications"
+    claim_id: Mapped[str] = mapped_column(
+        ForeignKey("claims.claim_id"), primary_key=True
+    )
+    verified_by: Mapped[str] = mapped_column(String(64))
+    verified_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))

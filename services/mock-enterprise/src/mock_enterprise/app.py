@@ -1,9 +1,12 @@
+import asyncio
+
 import jwt
 from fastapi import FastAPI
 from sqlalchemy.ext.asyncio import async_sessionmaker
 from toolgate_idp import IdpConfig
 
 from mock_enterprise.db import make_engine, make_sessionmaker
+from mock_enterprise.routes_claims import router as claims_router
 from mock_enterprise.routes_read import router as read_router
 from mock_enterprise.routes_servicing import router as servicing_router
 from mock_enterprise.routes_write import router as write_router
@@ -32,9 +35,12 @@ def create_app(
     app.state.sessionmaker = sessionmaker or make_sessionmaker(
         make_engine(settings.database_url)
     )
+    # At most two PDFs are read at once: each can take 512 MB for ten seconds.
+    app.state.pdf_reads = asyncio.Semaphore(2)
     app.include_router(read_router)
     app.include_router(write_router)
     app.include_router(servicing_router)
+    app.include_router(claims_router)
     return app
 
 

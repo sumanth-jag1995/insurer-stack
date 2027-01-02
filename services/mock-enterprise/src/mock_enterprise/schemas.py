@@ -16,6 +16,7 @@ from mock_enterprise.enums import (
     ClaimStatus,
     ContactPreference,
     DocumentType,
+    HoldReason,
     MessageTemplate,
     NoteType,
     PaymentFrequency,
@@ -186,6 +187,36 @@ class DocumentOut(_Out):
     policy_id: str
     document_type: DocumentType
     channel: ContactPreference
+
+
+class UploadOut(_Out):
+    document_id: str
+    claim_id: str
+    file_name: str
+    pages: int
+    uploaded_at: datetime
+
+
+class ClaimFileEntry(_Out):
+    document_id: str
+    file_name: str
+    uploaded_at: datetime
+    pages: int
+
+
+class ClaimFileOut(_Out):
+    claim_id: str
+    on_hold: bool
+    hold_reason: HoldReason | None
+    verified: bool
+    documents: list[ClaimFileEntry]
+
+
+class DocumentTextOut(_Out):
+    document_id: str
+    claim_id: str
+    file_name: str
+    text: str
 
 
 class _In(BaseModel):
