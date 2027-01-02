@@ -1,6 +1,6 @@
 # insurer-stack v0.3: claims documents and payments for Doorman
 
-Design, 2027-01-02. Status: draft, waiting for the owner's approval.
+Design, 2027-01-02. Status: approved 2027-01-02.
 
 Marking: **[decided]** = the owner chose it. **[my call]** = the designer chose it; the owner can veto it. **[builder]** = left to whoever plans and builds it. **[verify]** = believed true but not tested; check it before relying on it.
 
