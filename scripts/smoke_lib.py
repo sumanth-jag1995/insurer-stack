@@ -1,4 +1,4 @@
-"""Helpers shared by the smoke scripts: checks, the dev-tester login and MCP calls."""
+"""Helpers shared by the smoke scripts: checks, logins and MCP calls."""
 
 import argparse
 import sys
@@ -58,17 +58,37 @@ def read_env_key(env_file: Path, key: str) -> str:
     raise SystemExit(f"{key} missing from {env_file} (run scripts/gen_dev_env.py)")
 
 
-async def dev_token(env_file: Path) -> str:
-    """Access token of the dev-tester client. Raises on a refused login."""
+async def client_token(env_file: Path, client_id: str, secret_key: str) -> str:
+    """Access token of a client whose secret is ``secret_key`` in ``env_file``.
+
+    Raises on a refused login.
+    """
     data = {
         "grant_type": "client_credentials",
-        "client_id": "dev-tester",
-        "client_secret": read_env_key(env_file, "DEV_TESTER_CLIENT_SECRET"),
+        "client_id": client_id,
+        "client_secret": read_env_key(env_file, secret_key),
     }
     async with httpx.AsyncClient(timeout=10) as http:
         resp = await http.post(_TOKEN_URL, data=data)
     resp.raise_for_status()
     return resp.json()["access_token"]
+
+
+async def dev_token(env_file: Path) -> str:
+    """Access token of the dev-tester client. Raises on a refused login."""
+    return await client_token(env_file, "dev-tester", "DEV_TESTER_CLIENT_SECRET")
+
+
+async def is_running(url: str) -> bool:
+    """Whether anything listens at ``url``. A server that fails still counts."""
+    try:
+        async with httpx.AsyncClient(timeout=10) as http:
+            await http.post(url, json={})
+    except (httpx.ConnectError, httpx.ConnectTimeout):
+        return False
+    except httpx.HTTPError:
+        pass
+    return True
 
 
 @asynccontextmanager

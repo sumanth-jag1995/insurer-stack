@@ -17,3 +17,14 @@ CANARY_TOKENS: Final[tuple[str, ...]] = (
     CANARY["phone"],
     "Quillfeather",
 )
+
+# The planted member's bank account, which is only on their sample claim form.
+# No bank is allocated sort codes starting 00 (the range is listed as for IBAN
+# use only), so this isn't a real account.
+CANARY_BANK: Final[dict[str, str]] = {
+    "account_name": "Ada Quillfeather",
+    "sort_code": "00-00-00",
+    "account_number": "58204193",
+}
+
+CANARY_DOCUMENT_TOKENS: Final[tuple[str, ...]] = (CANARY_BANK["account_number"],)

@@ -136,6 +136,18 @@ services:
     ports:
       - "127.0.0.1:8104:8104"
 
+  # Off by default: start it with `--profile claims`.
+  claims-processing:
+    <<: *mcp-server
+    profiles: [claims]
+    environment:
+      <<: *mcp-env
+      CLIENT_ID: claims-processing
+      CLIENT_SECRET: ${CLAIMS_PROCESSING_CLIENT_SECRET:?run scripts/gen_dev_env.py}
+    command: ["python", "-m", "toolgate_mcp_servers.claims_processing"]
+    ports:
+      - "127.0.0.1:8105:8105"
+
   # Off by default: start it with `--profile admin`. For test harnesses only; it can
   # rewrite the insurer, so no other service may join its network or get its token.
   admin:

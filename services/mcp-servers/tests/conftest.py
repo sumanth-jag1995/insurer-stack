@@ -101,6 +101,8 @@ ENTERPRISE_SCOPES = [
     "policies:write",
     "members:write",
     "comms:write",
+    "documents:read",
+    "payments:write",
 ]
 
 
@@ -267,6 +269,18 @@ async def policy_servicing_session(api_client):
 @pytest_asyncio.fixture
 async def policy_servicing_session_api_down(api_down_client):
     async for s in _connected_session("policy_servicing", api_down_client):
+        yield s
+
+
+@pytest_asyncio.fixture
+async def claims_processing_session(api_client):
+    async for s in _connected_session("claims_processing", api_client):
+        yield s
+
+
+@pytest_asyncio.fixture
+async def claims_processing_session_api_down(api_down_client):
+    async for s in _connected_session("claims_processing", api_down_client):
         yield s
 
 

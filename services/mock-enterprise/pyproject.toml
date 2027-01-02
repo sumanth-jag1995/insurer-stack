@@ -1,6 +1,6 @@
 [project]
 name = "mock-enterprise"
-version = "0.2.0"
+version = "0.3.0"
 description = "Mock enterprise system (synthetic data) for Toolgate"
 requires-python = ">=3.12"
 dependencies = [
@@ -13,6 +13,7 @@ dependencies = [
     "uvicorn>=0.54.0",
     "tzdata>=2026.5",
     "toolgate-idp",
+    "pypdf>=7.4",
 ]
 
 [tool.uv.sources]

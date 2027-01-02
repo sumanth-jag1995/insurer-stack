@@ -47,6 +47,12 @@ class ContactPreference(StrEnum):
     PHONE = "phone"
 
 
+class HoldReason(StrEnum):
+    DOCUMENT_REVIEW = "document_review"
+    MISSING_INFORMATION = "missing_information"
+    SUSPECTED_FRAUD = "suspected_fraud"
+
+
 class NoteType(StrEnum):
     CUSTOMER_CONTACT = "customer_contact"
     DOCUMENT_RECEIVED = "document_received"

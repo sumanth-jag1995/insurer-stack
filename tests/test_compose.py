@@ -1,3 +1,4 @@
+import json
 from pathlib import Path
 
 import yaml
@@ -28,13 +29,65 @@ def test_policy_servicing_is_off_by_default_and_set_up_like_comms():
     assert server["command"][-1] == "toolgate_mcp_servers.policy_servicing"
 
 
-def test_mock_api_variables_and_command_are_unchanged():
-    api = _compose()["services"]["mock-api"]
-    assert set(api["environment"]) == {"JWT_ISSUER", "JWKS_URL", "DATABASE_URL"}
-    assert api["command"] == [
-        "/bin/sh",
-        "-c",
-        "python -m mock_enterprise.seed --reset && exec python -m mock_enterprise.app",
+def test_claims_processing_is_off_by_default_and_set_up_like_policy_servicing():
+    services = _compose()["services"]
+    like = json.dumps(services["policy-servicing"])
+    for old, new in (
+        ("policy-servicing", "claims-processing"),
+        ("policy_servicing", "claims_processing"),
+        ("POLICY_SERVICING", "CLAIMS_PROCESSING"),
+        ("8104", "8105"),
+        ('["servicing"]', '["claims"]'),
+    ):
+        assert old in like
+        like = like.replace(old, new)
+    assert services["claims-processing"] == json.loads(like)
+    assert services["claims-processing"]["profiles"] == ["claims"]
+    assert services["claims-processing"]["ports"] == ["127.0.0.1:8105:8105"]
+
+
+def test_mock_api_block_is_the_one_v0_2_0_shipped():
+    assert _compose()["services"]["mock-api"] == {
+        "build": {
+            "context": "..",
+            "dockerfile": "services/mock-enterprise/Dockerfile",
+        },
+        "environment": {
+            "JWT_ISSUER": "http://localhost:8080/realms/toolgate",
+            "JWKS_URL": "http://keycloak:8080/realms/toolgate/protocol/openid-connect/certs",
+            "DATABASE_URL": "postgresql+asyncpg://postgres:${POSTGRES_PASSWORD}@postgres:5432/toolgate",
+        },
+        "command": [
+            "/bin/sh",
+            "-c",
+            "python -m mock_enterprise.seed --reset && exec python -m mock_enterprise.app",
+        ],
+        "ports": ["127.0.0.1:8000:8000"],
+        "depends_on": {
+            "postgres": {"condition": "service_healthy"},
+            "keycloak": {"condition": "service_healthy"},
+        },
+        "healthcheck": {
+            "test": [
+                "CMD",
+                "python",
+                "-c",
+                "import socket; socket.create_connection(('127.0.0.1', 8000), 2).close()",
+            ],
+            "interval": "3s",
+            "timeout": "3s",
+            "retries": 20,
+        },
+    }
+
+
+def test_the_portal_login_reaches_no_service():
+    text = json.dumps(_compose())
+    assert "DOCUMENT_PORTAL" not in text
+    assert "document-portal" not in text
+    services = _compose()["services"]
+    assert [n for n, s in services.items() if "CLAIMS_PROCESSING_" in str(s)] == [
+        "claims-processing"
     ]
 
 
