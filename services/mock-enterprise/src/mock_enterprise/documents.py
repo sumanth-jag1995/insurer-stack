@@ -17,12 +17,15 @@ import sys
 import threading
 from collections.abc import Iterator
 from contextlib import contextmanager
+from copy import copy
 from dataclasses import asdict, dataclass
 from io import BytesIO
 from itertools import chain
 
 from pypdf import PdfReader
-from pypdf.generic import ArrayObject, DictionaryObject
+from pypdf.generic import ArrayObject, DictionaryObject, NameObject
+
+logger = logging.getLogger(__name__)
 
 MAX_BYTES = 2 * 1024 * 1024
 MAX_PAGES = 20
@@ -114,17 +117,67 @@ class _SkippedForms(logging.Handler):
 
 @contextmanager
 def _watching_for_skipped_forms() -> Iterator[_SkippedForms]:
-    logger = logging.getLogger("pypdf._page")
+    pypdf_logger = logging.getLogger("pypdf._page")
     handler = _SkippedForms()
-    logger.addHandler(handler)
+    pypdf_logger.addHandler(handler)
     try:
         yield handler
     finally:
-        logger.removeHandler(handler)
+        pypdf_logger.removeHandler(handler)
+
+
+def _entry(holder: DictionaryObject, key: str) -> object:
+    """The value under a key, or None if it is missing or can't be read."""
+    try:
+        return holder[key]
+    except Exception:  # noqa: BLE001  # a broken form matters only if it is drawn
+        return None
+
+
+def _lend_resources(page: DictionaryObject, done: dict[int, DictionaryObject]) -> None:
+    """Give forms without resources those of the page or form that draws them.
+
+    Viewers do the same, but pypdf returns no text for such a form and doesn't
+    say so. Each set of resources gets its own copy of the form, so a form that
+    is drawn from several places is read with the right fonts in each.
+
+    ``done`` holds the resources already seen in this file, by id. It keeps the
+    objects too, so that no id is used again. A stack rather than recursion:
+    forms can be nested thousands deep or draw each other.
+    """
+    stack = [_entry(page, "/Resources")]
+    while stack:
+        resources = stack.pop()
+        if not isinstance(resources, DictionaryObject) or id(resources) in done:
+            continue
+        done[id(resources)] = resources
+        forms = _entry(resources, "/XObject")
+        if not isinstance(forms, DictionaryObject):
+            continue
+        lent = copy(forms)
+        copies: dict[int, DictionaryObject] = {}
+        for name in forms:
+            form = _entry(forms, name)
+            if not isinstance(form, DictionaryObject):
+                continue
+            if _entry(form, "/Subtype") != "/Form":
+                continue
+            own = _entry(form, "/Resources")
+            if own and isinstance(own, DictionaryObject):
+                stack.append(own)
+                continue
+            if id(form) not in copies:
+                copies[id(form)] = copy(form)
+                copies[id(form)][NameObject("/Resources")] = resources
+            lent[name] = copies[id(form)]
+        if copies:
+            resources[NameObject("/XObject")] = lent
 
 
 def _page_texts(reader: PdfReader) -> Iterator[str]:
+    done: dict[int, DictionaryObject] = {}
     for page in reader.pages:
+        _lend_resources(page, done)
         with _watching_for_skipped_forms() as skipped:
             text = page.extract_text()
         if skipped.seen:
@@ -194,6 +247,11 @@ def read_pdf(data: bytes) -> PdfText:
             raise DocumentRefused(answer["refused"])
         return PdfText(text=answer["text"], pages=answer["pages"])
     except (ValueError, KeyError, TypeError):  # it died before answering
+        # Only the return code: the child's output could hold document text.
+        logger.warning(
+            "the process reading a PDF gave no answer, return code %d",
+            child.returncode,
+        )
         raise DocumentRefused(_UNREADABLE) from None
 
 

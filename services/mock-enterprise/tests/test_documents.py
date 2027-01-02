@@ -23,6 +23,8 @@ from pypdf.generic import (
     DecodedStreamObject,
     DictionaryObject,
     NameObject,
+    NullObject,
+    NumberObject,
     TextStringObject,
 )
 
@@ -219,29 +221,135 @@ def test_skipped_form_content_is_refused():
         extract_pdf(_form_pdf(5001))
 
 
-def test_a_form_that_cannot_be_decoded_is_refused():
-    writer = _blank_writer()
+def _marker_font(writer: PdfWriter, marker: str):
+    """A font whose character 01 reads as the marker, so the font used shows."""
+    to_unicode = DecodedStreamObject()
+    to_unicode.set_data(
+        b"/CIDInit /ProcSet findresource begin\n12 dict begin\nbegincmap\n"
+        b"1 begincodespacerange\n<00> <FF>\nendcodespacerange\n"
+        b"1 beginbfchar\n<01> <%s>\nendbfchar\nendcmap\nend\nend\n"
+        % marker.encode("utf-16-be").hex().encode()
+    )
+    return writer._add_object(
+        _element(
+            Type=NameObject("/Font"),
+            Subtype=NameObject("/Type1"),
+            BaseFont=NameObject("/Helvetica"),
+            ToUnicode=writer._add_object(to_unicode),
+        )
+    )
+
+
+_SHOW = b"BT /F1 12 Tf 10 700 Td <01> Tj ET\n"
+
+
+def _form(writer: PdfWriter, content: bytes, **entries):
     form = DecodedStreamObject()
-    form.set_data(b"q Q")
-    form[NameObject("/Type")] = NameObject("/XObject")
-    form[NameObject("/Subtype")] = NameObject("/Form")
-    form[NameObject("/Filter")] = NameObject("/NoSuchFilter")
-    # Without resources of its own, pypdf wouldn't try to read the form.
-    font = _element(
-        Type=NameObject("/Font"),
-        Subtype=NameObject("/Type1"),
-        BaseFont=NameObject("/Helvetica"),
+    form.set_data(content)
+    form.update(_element(Type=NameObject("/XObject"), Subtype=NameObject("/Form")))
+    form.update(_element(**entries))
+    return writer._add_object(form)
+
+
+def _resources(font, **forms) -> DictionaryObject:
+    return _element(Font=_element(F1=font), XObject=_element(**forms))
+
+
+def _draw(writer: PdfWriter, page: int, content: bytes, resources) -> None:
+    stream = DecodedStreamObject()
+    stream.set_data(content)
+    writer.pages[page][NameObject("/Resources")] = resources
+    writer.pages[page][NameObject("/Contents")] = writer._add_object(stream)
+
+
+@pytest.mark.parametrize(
+    "entries",
+    [{}, {"Resources": DictionaryObject()}, {"Resources": NullObject()}],
+    ids=["none", "empty", "null"],
+)
+def test_a_form_without_resources_uses_those_of_its_page(entries):
+    writer = _blank_writer()
+    form = _form(writer, _SHOW, **entries)
+    _draw(writer, 0, b"/X0 Do", _resources(_marker_font(writer, "MARK"), X0=form))
+    data = _written(writer)
+    assert extract_pdf(data).text.split() == ["MARK"]
+    assert read_pdf(data).text.split() == ["MARK"]
+
+
+def test_nested_forms_without_resources_use_those_of_what_draws_them():
+    writer = _blank_writer()
+    inner = _form(writer, _SHOW)
+    middle = _form(writer, _SHOW + b"/X1 Do")
+    own = _resources(_marker_font(writer, "FORM"), X1=inner, X2=middle)
+    outer = _form(writer, b"/X2 Do", Resources=own)
+    page = _resources(_marker_font(writer, "PAGE"), X0=outer, X1=inner, X2=middle)
+    _draw(writer, 0, b"/X2 Do /X0 Do", page)
+    found = extract_pdf(_written(writer)).text.split()
+    assert found == ["PAGE", "PAGE", "FORM", "FORM"]
+
+
+@pytest.mark.parametrize("first", [0, 1])
+def test_a_form_shared_by_pages_is_read_with_each_pages_font(first):
+    writer = _blank_writer(pages=2)
+    # Even the list of forms is shared, as writers do.
+    forms = writer._add_object(_element(X0=_form(writer, _SHOW)))
+    for page, marker in ((first, "ONE"), (1 - first, "TWO")):
+        fonts = _element(F1=_marker_font(writer, marker))
+        _draw(writer, page, b"/X0 Do", _element(Font=fonts, XObject=forms))
+    expected = ["ONE", "TWO"] if first == 0 else ["TWO", "ONE"]
+    assert extract_pdf(_written(writer)).text.split() == expected
+
+
+def test_forms_without_resources_that_draw_each_other_end():
+    writer = _blank_writer()
+    forms = {
+        "X0": _form(writer, _SHOW + b"/X1 Do"),
+        "X1": _form(writer, _SHOW + b"/X0 Do"),
+    }
+    _draw(writer, 0, b"/X0 Do", _resources(_marker_font(writer, "MARK"), **forms))
+    assert extract_pdf(_written(writer)).text.split() == ["MARK", "MARK"]
+
+
+def _deep_forms_pdf(content: bytes) -> bytes:
+    """5,000 forms with resources of their own, each drawing the next."""
+    writer = _blank_writer()
+    font = _marker_font(writer, "MARK")
+    form = _form(writer, _SHOW)
+    for _ in range(5000):
+        form = _form(writer, b"/X0 Do", Resources=_resources(font, X0=form))
+    _draw(writer, 0, content, _resources(font, X0=form))
+    return _written(writer)
+
+
+def test_very_deep_forms_are_refused_only_when_they_are_drawn():
+    assert extract_pdf(_deep_forms_pdf(_SHOW)).text.split() == ["MARK"]
+    with pytest.raises(DocumentRefused, match="not all of its text can be read"):
+        extract_pdf(_deep_forms_pdf(b"/X0 Do"))
+
+
+def test_broken_forms_that_are_not_drawn_are_no_reason_to_refuse():
+    writer = _blank_writer()
+    resources = _resources(
+        _marker_font(writer, "MARK"),
+        X0=_form(writer, _SHOW),
+        X1=NullObject(),
+        X2=_form(writer, _SHOW, Resources=NumberObject(7)),
+        X3=_form(writer, b"", Broken=NameObject("/HERE")),
     )
-    form[NameObject("/Resources")] = _element(
-        Font=_element(F1=writer._add_object(font))
-    )
-    page = writer.pages[0]
-    page[NameObject("/Resources")] = _element(
-        XObject=_element(X0=writer._add_object(form))
-    )
-    content = DecodedStreamObject()
-    content.set_data(b"/X0 Do")
-    page[NameObject("/Contents")] = writer._add_object(content)
+    _draw(writer, 0, b"/X0 Do", resources)
+    data = _written(writer)
+    assert data.count(b"/Broken /HERE") == 1
+    broken = data.replace(b"/Broken /HERE", b">> >> ((((<<<")
+    assert extract_pdf(broken).text.split() == ["MARK"]
+
+
+@pytest.mark.parametrize("own_resources", [True, False])
+def test_a_form_that_cannot_be_decoded_is_refused(own_resources):
+    writer = _blank_writer()
+    font = _marker_font(writer, "MARK")
+    entries = {"Resources": _resources(font)} if own_resources else {}
+    form = _form(writer, b"q Q", Filter=NameObject("/NoSuchFilter"), **entries)
+    _draw(writer, 0, b"/X0 Do", _resources(font, X0=form))
     data = _written(writer)
     for read in (extract_pdf, read_pdf):
         with pytest.raises(DocumentRefused, match="not all of its text can be read"):
@@ -314,8 +422,16 @@ def test_read_pdf_keeps_the_environment_from_the_child(monkeypatch):
     assert read_pdf(b"anything").text == "absent"
 
 
-@pytest.mark.parametrize("script", ["raise SystemExit(3)", "print('half an ans')"])
-def test_read_pdf_refuses_when_the_child_gives_no_answer(monkeypatch, script):
+@pytest.mark.parametrize(
+    ("script", "code"), [("raise SystemExit(3)", 3), ("print('half an ans')", 0)]
+)
+def test_read_pdf_refuses_and_logs_when_the_child_gives_no_answer(
+    monkeypatch, caplog, script, code
+):
     monkeypatch.setattr(documents, "_CHILD_ARGS", ("-I", "-c", script))
-    with pytest.raises(DocumentRefused, match="not a readable PDF"):
+    with pytest.raises(DocumentRefused, match="^not a readable PDF$"):
         read_pdf(simple_pdf())
+    (record,) = caplog.records
+    assert (record.name, record.levelname) == ("mock_enterprise.documents", "WARNING")
+    assert f"return code {code}" in record.getMessage()
+    assert "half an ans" not in caplog.text
