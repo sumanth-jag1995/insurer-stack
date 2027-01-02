@@ -103,7 +103,7 @@ def test_read_pdf_survives_very_deep_structure(): ...  # 5,000 nested /K levels:
 
 def test_result_chars_matches_the_json_a_tool_returns():
     args = dict(
-        document_id="D-800000",
+        document_id="DOC-800000",
         claim_id="C-000001",
         file_name='a"b.pdf',
         text='x\n"\\\x01\u200b',
@@ -127,7 +127,7 @@ def test_result_chars_matches_the_json_a_tool_returns():
 - Consumes: Task 1.
 - Produces:
   - `HoldReason` enum: `document_review`, `missing_information`, `suspected_fraud`
-  - Tables: `Document` (`documents`: `document_id` `D-nnnnnn` from a new `document_id_seq` starting at 800000, `claim_id`, `file_name`, `content` bytes, `text`, `pages`, `uploaded_at`); `PaymentHold` (`payment_holds`: `hold_id` serial, `claim_id`, `reason`, `placed_by`, `placed_at`, `released_by`, `released_at`, and a unique index on `claim_id` where `released_at IS NULL`); `ClaimVerification` (`claim_verifications`: `claim_id` key, `verified_by`, `verified_at`)
+  - Tables: `Document` (`documents`: `document_id` `DOC-nnnnnn` from a new `document_id_seq` starting at 800000, `claim_id`, `file_name`, `content` bytes, `text`, `pages`, `uploaded_at`); `PaymentHold` (`payment_holds`: `hold_id` serial, `claim_id`, `reason`, `placed_by`, `placed_at`, `released_by`, `released_at`, and a unique index on `claim_id` where `released_at IS NULL`); `ClaimVerification` (`claim_verifications`: `claim_id` key, `verified_by`, `verified_at`)
   - `async def lock_claim(db, claim_id) -> Claim`, which selects the claim `FOR UPDATE` and raises 404 `claim not found`
   - `async def active_hold(db, claim_id) -> PaymentHold | None`
   - Routes:
@@ -227,9 +227,9 @@ async def test_verify_and_release_at_once_pay_once(...):
 
 - [ ] **Step 1: Write the failing tests.**
   - the default seed has 7 documents on 6 claims, all `in_review`, each with one `document_review` hold and no verification; one claim has two documents
-  - IDs are `D-000001` upwards, and the planted member's claim form is `D-900001` on `C-900001`
+  - IDs are `DOC-000001` upwards, and the planted member's claim form is `DOC-900001` on `C-900001`
   - each stored `text` equals `read_pdf(content).text`, passes every upload limit, and contains that member's full name and the claim's amount written like `£1,234.56`
-  - the account number appears in `D-900001` only, and in no other seeded column
+  - the account number appears in `DOC-900001` only, and in no other seeded column
   - `seed(members=5)` and another `rng_seed` still succeed: a sample is used only when its claim exists with the same member and amount
   - two seeds give identical rows, and the existing seed tests pass unedited
 - [ ] **Step 2:** Run them. Expected: FAIL.
