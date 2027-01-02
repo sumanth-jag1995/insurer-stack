@@ -36,6 +36,8 @@ _UNREADABLE = "not a readable PDF"
 _CHILD_ARGS = ("-I", "-m", "mock_enterprise.documents")
 # All the child gets: nothing with a password or key in it. Windows needs these.
 _CHILD_ENV = ("SYSTEMROOT", "SYSTEMDRIVE", "WINDIR", "TEMP", "TMP")
+# What pypdf logs, and nothing more, when it leaves a form's text out.
+_SKIPPED_FORM = ("further form content is skipped", "Impossible to decode XFormObject")
 
 
 class DocumentRefused(Exception):
@@ -98,7 +100,7 @@ class _SkippedForms(logging.Handler):
 
     def emit(self, record: logging.LogRecord) -> None:
         if record.thread == self.thread:
-            self.seen |= "further form content is skipped" in str(record.msg)
+            self.seen |= any(said in str(record.msg) for said in _SKIPPED_FORM)
 
 
 @contextmanager
@@ -176,7 +178,8 @@ def read_pdf(data: bytes) -> PdfText:
             [sys.executable, *_CHILD_ARGS],
             input=data,
             check=False,  # a child that failed gave no answer, seen below
-            capture_output=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,  # pypdf's warnings: unread, and unbounded
             timeout=TIME_LIMIT_S,
             env={k: os.environ[k] for k in _CHILD_ENV if k in os.environ},
         )

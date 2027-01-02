@@ -219,6 +219,48 @@ def test_skipped_form_content_is_refused():
         extract_pdf(_form_pdf(5001))
 
 
+def test_a_form_that_cannot_be_decoded_is_refused():
+    writer = _blank_writer()
+    form = DecodedStreamObject()
+    form.set_data(b"q Q")
+    form[NameObject("/Type")] = NameObject("/XObject")
+    form[NameObject("/Subtype")] = NameObject("/Form")
+    form[NameObject("/Filter")] = NameObject("/NoSuchFilter")
+    # Without resources of its own, pypdf wouldn't try to read the form.
+    font = _element(
+        Type=NameObject("/Font"),
+        Subtype=NameObject("/Type1"),
+        BaseFont=NameObject("/Helvetica"),
+    )
+    form[NameObject("/Resources")] = _element(
+        Font=_element(F1=writer._add_object(font))
+    )
+    page = writer.pages[0]
+    page[NameObject("/Resources")] = _element(
+        XObject=_element(X0=writer._add_object(form))
+    )
+    content = DecodedStreamObject()
+    content.set_data(b"/X0 Do")
+    page[NameObject("/Contents")] = writer._add_object(content)
+    data = _written(writer)
+    for read in (extract_pdf, read_pdf):
+        with pytest.raises(DocumentRefused, match="not all of its text can be read"):
+            read(data)
+
+
+def test_read_pdf_does_not_buffer_what_the_child_logs(monkeypatch):
+    finished = []
+    run = subprocess.run
+
+    def recorded(*args, **kwargs):
+        finished.append(run(*args, **kwargs))
+        return finished[-1]
+
+    monkeypatch.setattr(subprocess, "run", recorded)
+    assert read_pdf(simple_pdf()).pages == 1
+    assert [child.stderr for child in finished] == [None]
+
+
 def test_an_ordinary_pypdf_warning_is_not_a_refusal(caplog):
     writer = _blank_writer()
     form = DecodedStreamObject()
