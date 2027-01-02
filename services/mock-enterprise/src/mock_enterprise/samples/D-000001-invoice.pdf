@@ -26,7 +26,7 @@ endobj
 endobj
 4 0 obj
 <<
-/Length 711
+/Length 768
 >>
 stream
 2 J
@@ -36,16 +36,17 @@ BT 31.18 794.57 Td (Bramblewick Joint Clinic) Tj ET
 BT /F1 13.00 Tf ET
 BT 31.18 767.12 Td (Invoice) Tj ET
 BT /F2 11.00 Tf ET
-BT 31.18 732.29 Td (Invoice date: 23 September 2025) Tj ET
-BT 31.18 712.45 Td (Patient: Elizabeth Griffiths) Tj ET
-BT 31.18 692.61 Td (Membership number: TG-IAUET3FH) Tj ET
-BT 31.18 672.76 Td (Date of treatment: 22 September 2025) Tj ET
-BT 31.18 633.08 Td (Knee arthroscopy, surgeon and theatre: £3,615.25) Tj ET
-BT 31.18 613.24 Td (Anaesthetist: £903.81) Tj ET
-BT 31.18 593.39 Td (Total due: £4,519.06) Tj ET
-BT 31.18 553.71 Td (Please pay within 30 days.) Tj ET
+BT 31.18 732.29 Td (Invoice number: INV-2025-0212) Tj ET
+BT 31.18 712.45 Td (Invoice date: 23 September 2025) Tj ET
+BT 31.18 692.61 Td (Patient: Elizabeth Griffiths) Tj ET
+BT 31.18 672.76 Td (Membership number: TG-IAUET3FH) Tj ET
+BT 31.18 652.92 Td (Date of treatment: 22 September 2025) Tj ET
+BT 31.18 613.24 Td (Knee arthroscopy, surgeon and theatre: £3,615.25) Tj ET
+BT 31.18 593.39 Td (Anaesthetist: £903.81) Tj ET
+BT 31.18 573.55 Td (Total due: £4,519.06) Tj ET
+BT 31.18 533.87 Td (Please pay within 30 days.) Tj ET
 BT /F3 9.00 Tf ET
-BT 31.18 501.87 Td (Sample document. Not a real company or person.) Tj ET
+BT 31.18 482.02 Td (Sample document. Not a real company or person.) Tj ET
 
 endstream
 endobj
@@ -93,18 +94,18 @@ xref
 0000000102 00000 n 
 0000000205 00000 n 
 0000000285 00000 n 
-0000001047 00000 n 
-0000001149 00000 n 
-0000001246 00000 n 
-0000001351 00000 n 
-0000001458 00000 n 
+0000001104 00000 n 
+0000001206 00000 n 
+0000001303 00000 n 
+0000001408 00000 n 
+0000001515 00000 n 
 trailer
 <<
 /Size 10
 /Root 2 0 R
 /Info 9 0 R
-/ID [<5E33ED20552390BFE2043170906EBF93><5E33ED20552390BFE2043170906EBF93>]
+/ID [<90A7E30A7228B9F6FE7E8783730FD051><90A7E30A7228B9F6FE7E8783730FD051>]
 >>
 startxref
-1513
+1570
 %%EOF

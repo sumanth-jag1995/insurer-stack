@@ -55,13 +55,18 @@ async def _claims_and_members(session):
 
 
 def _belongs(document, claims, members):
-    """The document names its claim's own member and amount."""
+    """It names its claim's own member and, unless a referral letter, its amount.
+
+    A doctor referring someone doesn't yet know what treatment will cost, so the
+    referral letter has no amount at all.
+    """
     claim = claims[document.claim_id]
     member = members[claim.member_id]
-    return (
-        f"{member.first_name} {member.last_name}" in document.text
-        and f"£{claim.amount_pence / 100:,.2f}" in document.text
-    )
+    if f"{member.first_name} {member.last_name}" not in document.text:
+        return False
+    if document.file_name == "referral-letter.pdf":
+        return "£" not in document.text
+    return f"£{claim.amount_pence / 100:,.2f}" in document.text
 
 
 async def test_default_seed_has_documents_on_held_claims_in_review(session):
@@ -131,6 +136,21 @@ async def test_every_sample_reads_as_stored_and_passes_the_upload_limits(session
         assert _belongs(d, claims, members)
         for page in PdfReader(BytesIO(d.content)).pages:
             assert PAGE_NOTICE in page.extract_text()
+
+
+async def test_the_paperwork_reads_like_the_real_thing(session):
+    await seed(session)
+    numbers = []
+    for d in await _all(session, Document):
+        if d.file_name in ("invoice.pdf", "receipt.pdf"):
+            label = "Invoice" if d.file_name == "invoice.pdf" else "Receipt"
+            [number] = re.findall(rf"^{label} number: (\S+)$", d.text, re.MULTILINE)
+            numbers.append(number)
+    assert len(numbers) == len(set(numbers)) == 5
+
+    form = await session.get(Document, "D-900001")
+    assert form.text.splitlines()[0] == "Health insurance claim form"
+    assert "Treatment provider: Lanternmoor Imaging Centre" in form.text
 
 
 def test_the_planted_bank_account():

@@ -137,6 +137,8 @@ def _lines(
     descriptions: tuple[str, ...],
 ) -> tuple[str, list[str]]:
     """The heading and body of one document."""
+    # Made from the claim's own ID and date, so there is nothing random in it.
+    reference = f"{claim.incident_date.year}-{claim.claim_id[-4:]}"
     name = f"{member.first_name} {member.last_name}"
     treatment = claim.procedure_code.value.replace("_", " ")
     treated = claim.incident_date
@@ -150,6 +152,7 @@ def _lines(
     ]
     if kind == "invoice":
         return "Invoice", [
+            f"Invoice number: INV-{reference}",
             f"Invoice date: {_day(treated + timedelta(days=1))}",
             f"Patient: {name}",
             number,
@@ -162,6 +165,7 @@ def _lines(
         ]
     if kind == "receipt":
         return "Receipt", [
+            f"Receipt number: RCT-{reference}",
             f"Receipt date: {_day(treated)}",
             f"Received from: {name}",
             number,
@@ -182,12 +186,11 @@ def _lines(
             f"Thank you for seeing {name}, who has had knee pain and stiffness",
             "for several months. Physiotherapy and rest have helped only a little.",
             f"I would be grateful for your opinion on a {treatment}.",
-            f"The fee estimate given to the patient is {total}.",
             "",
             "Yours sincerely,",
             "The referring doctor",
         ]
-    return "Health claim form", [
+    return "Claim for treatment costs", [
         f"Claim reference: {claim.claim_id}",
         f"Member name: {name}",
         number,
@@ -209,13 +212,13 @@ def _lines(
     ]
 
 
-def _pdf(provider: str, heading: str, body: list[str]) -> bytes:
+def _pdf(title: str, heading: str, body: list[str]) -> bytes:
     pdf = FPDF(format="A4")
     pdf.set_creation_date(seed_module.REFERENCE_NOW)
     pdf.set_compression(False)
     pdf.add_page()
     pdf.set_font("Helvetica", style="B", size=16)
-    pdf.cell(0, 10, provider, new_x="LMARGIN", new_y="NEXT")
+    pdf.cell(0, 10, title, new_x="LMARGIN", new_y="NEXT")
     pdf.set_font("Helvetica", style="B", size=13)
     pdf.cell(0, 10, heading, new_x="LMARGIN", new_y="NEXT")
     pdf.ln(4)
@@ -241,8 +244,10 @@ def build() -> dict[str, bytes]:
             raise ValueError("only the planted member's form has a bank account")
         member = members[claim.member_id]
         sample = f"{document_id}-{kind}.pdf"
+        # The claim form is the insurer's; the rest are on the sender's paper.
+        title = "Health insurance claim form" if kind == "claim-form" else provider
         built[sample] = _pdf(
-            provider, *_lines(kind, claim, member, provider, descriptions)
+            title, *_lines(kind, claim, member, provider, descriptions)
         )
         manifest.append(
             {

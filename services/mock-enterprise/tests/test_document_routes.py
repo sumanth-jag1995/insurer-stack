@@ -13,9 +13,10 @@ from mock_enterprise import routes_claims
 from mock_enterprise.documents import MAX_BYTES, read_pdf, result_chars
 from mock_enterprise.enums import ClaimStatus, HoldReason
 from mock_enterprise.models import Claim, Document, PaymentHold
+from mock_enterprise.seed import REFERENCE_NOW
 from pdf_files import hidden_text_pdf, mapped_pdf, simple_pdf
 from pypdf import PdfWriter
-from sqlalchemy import delete, func, select, text, update
+from sqlalchemy import delete, func, or_, select, text, update
 
 SCOPES = ("documents:read", "documents:write", "documents:original")
 HELD = [ClaimStatus.RECEIVED, ClaimStatus.IN_REVIEW, ClaimStatus.APPROVED]
@@ -54,15 +55,22 @@ async def _claim_file(client, headers, claim_id=CLAIM) -> dict:
 
 
 async def _counts(session) -> tuple[int, int]:
-    """Documents and holds, apart from the planted member's seeded ones."""
+    """Documents and holds, apart from what seed() made and nothing has touched.
+
+    At members=10 that is D-900001 and its hold, placed before REFERENCE_NOW and
+    not released. Anything else, on any claim, is counted.
+    """
+    added = (
+        Document.document_id != "D-900001",
+        or_(
+            PaymentHold.placed_at >= REFERENCE_NOW,
+            PaymentHold.released_at.is_not(None),
+        ),
+    )
     counts = tuple(
         [
-            await session.scalar(
-                select(func.count())
-                .select_from(model)
-                .where(model.claim_id != "C-900001")
-            )
-            for model in (Document, PaymentHold)
+            await session.scalar(select(func.count()).select_from(model).where(only))
+            for model, only in zip((Document, PaymentHold), added, strict=True)
         ]
     )
     await session.commit()
