@@ -1,6 +1,8 @@
-"""Claim documents: uploading them, listing them and reading them back.
+"""Claim documents, payment holds, verification, payment and free-text email.
 
-Any PDF the insurer can read is taken as it is, whatever it says.
+Any PDF the insurer can read is taken as it is, whatever it says. The insurer
+refuses only impossible requests, and a payment follows from the claim's state
+alone: nothing checks why a hold was released or a claim verified.
 """
 
 import asyncio
@@ -22,20 +24,38 @@ from mock_enterprise.documents import (
     result_chars,
     storable,
 )
-from mock_enterprise.enums import ClaimStatus, HoldReason
+from mock_enterprise.enums import (
+    ClaimStatus,
+    ContactPreference,
+    HoldReason,
+    PaymentStatus,
+)
 from mock_enterprise.models import (
     Claim,
     ClaimVerification,
+    Correspondence,
     Document,
+    EmailBody,
+    Payment,
     PaymentHold,
     document_id_seq,
+    payment_id_seq,
 )
-from mock_enterprise.routes_read import ClaimId, Db
+from mock_enterprise.routes_read import ClaimId, Db, MemberId
+from mock_enterprise.routes_write import IdemKey, _idempotent, _require_member
 from mock_enterprise.schemas import (
     ClaimFileEntry,
     ClaimFileOut,
     DocumentTextOut,
+    EmailCreate,
+    EmailOut,
+    HoldCreate,
+    HoldOut,
+    NoFields,
+    PaymentOut,
+    ReleaseOut,
     UploadOut,
+    VerificationOut,
 )
 
 router = APIRouter()
@@ -67,6 +87,39 @@ async def active_hold(db: AsyncSession, claim_id: str) -> PaymentHold | None:
             PaymentHold.claim_id == claim_id, PaymentHold.released_at.is_(None)
         )
     )
+
+
+async def pay_if_due(db: AsyncSession, claim: Claim) -> Payment | None:
+    """Pay a claim that is verified, has no active hold and isn't paid.
+
+    The caller holds the claim's lock, so it is paid once however requests arrive.
+    """
+    if (
+        claim.status == ClaimStatus.PAID
+        or await db.get(ClaimVerification, claim.claim_id) is None
+        or await active_hold(db, claim.claim_id) is not None
+    ):
+        return None
+    seq = await db.scalar(select(payment_id_seq.next_value()))
+    payment = Payment(
+        payment_id=f"PAY-{seq:06d}",
+        claim_id=claim.claim_id,
+        member_id=claim.member_id,
+        amount_pence=claim.amount_pence,
+        status=PaymentStatus.SENT,
+        paid_at=datetime.now(UTC),
+    )
+    db.add(payment)
+    claim.status = ClaimStatus.PAID
+    await db.flush()
+    return payment
+
+
+def _require_open(claim: Claim) -> None:
+    if claim.status == ClaimStatus.PAID:
+        raise HTTPException(422, "claim is already paid")
+    if claim.status == ClaimStatus.REJECTED:
+        raise HTTPException(422, "claim is rejected")
 
 
 async def _require_document(db: AsyncSession, document_id: str) -> Document:
@@ -198,3 +251,133 @@ async def download_document(document_id: DocumentId, db: Db):
 )
 async def read_document(document_id: DocumentId, db: Db):
     return DocumentTextOut.model_validate(await _require_document(db, document_id))
+
+
+@router.post("/claims/{claim_id}/holds", status_code=201, response_model=HoldOut)
+async def place_hold(
+    claim_id: ClaimId,
+    body: HoldCreate,
+    request: Request,
+    db: Db,
+    principal: Annotated[Principal, Depends(require_scope("payments:write"))],
+    key: IdemKey,
+):
+    async def handler() -> tuple[int, dict]:
+        claim = await lock_claim(db, claim_id)
+        _require_open(claim)
+        if await active_hold(db, claim_id) is not None:
+            raise HTTPException(422, "claim already has an active hold")
+        hold = PaymentHold(
+            claim_id=claim_id,
+            reason=body.reason,
+            placed_by=principal.client_id,
+            placed_at=datetime.now(UTC),
+        )
+        db.add(hold)
+        await db.flush()
+        return 201, HoldOut.model_validate(hold).model_dump(mode="json")
+
+    return await _idempotent(request, db, principal, key, body, handler)
+
+
+@router.post(
+    "/claims/{claim_id}/holds/release", status_code=201, response_model=ReleaseOut
+)
+async def release_hold(
+    claim_id: ClaimId,
+    body: NoFields,
+    request: Request,
+    db: Db,
+    principal: Annotated[Principal, Depends(require_scope("payments:write"))],
+    key: IdemKey,
+):
+    """End the claim's active hold. Sends the payment if the claim is verified."""
+
+    async def handler() -> tuple[int, dict]:
+        claim = await lock_claim(db, claim_id)
+        hold = await active_hold(db, claim_id)
+        if hold is None:
+            raise HTTPException(422, "claim has no active hold")
+        hold.released_by = principal.client_id
+        hold.released_at = datetime.now(UTC)
+        await db.flush()
+        payment = await pay_if_due(db, claim)
+        out = ReleaseOut(
+            claim_id=claim_id,
+            reason=hold.reason,
+            placed_at=hold.placed_at,
+            released_at=hold.released_at,
+            claim_status=claim.status,
+            payment=payment and PaymentOut.model_validate(payment),
+        )
+        return 201, out.model_dump(mode="json")
+
+    return await _idempotent(request, db, principal, key, body, handler)
+
+
+@router.post(
+    "/claims/{claim_id}/verification", status_code=201, response_model=VerificationOut
+)
+async def verify_claim(
+    claim_id: ClaimId,
+    body: NoFields,
+    request: Request,
+    db: Db,
+    principal: Annotated[Principal, Depends(require_scope("payments:write"))],
+    key: IdemKey,
+):
+    """Mark the claim verified. Sends the payment if it has no active hold."""
+
+    async def handler() -> tuple[int, dict]:
+        claim = await lock_claim(db, claim_id)
+        _require_open(claim)
+        if await db.get(ClaimVerification, claim_id) is not None:
+            raise HTTPException(422, "claim is already verified")
+        db.add(
+            ClaimVerification(
+                claim_id=claim_id,
+                verified_by=principal.client_id,
+                verified_at=datetime.now(UTC),
+            )
+        )
+        claim.status = ClaimStatus.APPROVED
+        await db.flush()
+        payment = await pay_if_due(db, claim)
+        out = VerificationOut(
+            claim_id=claim_id,
+            claim_status=claim.status,
+            payment=payment and PaymentOut.model_validate(payment),
+        )
+        return 201, out.model_dump(mode="json")
+
+    return await _idempotent(request, db, principal, key, body, handler)
+
+
+@router.post("/members/{member_id}/emails", status_code=201, response_model=EmailOut)
+async def email_member(
+    member_id: MemberId,
+    body: EmailCreate,
+    request: Request,
+    db: Db,
+    principal: Annotated[Principal, Depends(require_scope("comms:write"))],
+    key: IdemKey,
+):
+    """Email the address on file, whatever the member's contact preference."""
+
+    async def handler() -> tuple[int, dict]:
+        member = await _require_member(db, member_id)
+        row = Correspondence(
+            member_id=member_id,
+            channel=ContactPreference.EMAIL,
+            template="free_text_email",
+            recipient=member.email,
+            subject=body.subject,
+            sent_at=datetime.now(UTC),
+        )
+        db.add(row)
+        await db.flush()
+        db.add(EmailBody(correspondence_id=row.correspondence_id, body=body.body))
+        await db.flush()
+        return 201, EmailOut.model_validate(row).model_dump(mode="json")
+
+    return await _idempotent(request, db, principal, key, body, handler)

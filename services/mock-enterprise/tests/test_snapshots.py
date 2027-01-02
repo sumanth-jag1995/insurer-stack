@@ -99,7 +99,7 @@ async def test_restore_puts_back_every_table_and_sequence(
     # `client` reseeds the same tables with the same rows.
     await snapshots.save_fresh_base(db)
     before = await dump(db)
-    assert sum(isinstance(v, tuple) for v in before.values()) == 7
+    assert sum(isinstance(v, tuple) for v in before.values()) == 8
 
     claim_key = str(uuid.uuid4())
 

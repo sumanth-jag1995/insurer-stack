@@ -3,20 +3,20 @@
 import asyncio
 import threading
 import time
-from datetime import UTC, date, datetime
+from datetime import UTC, datetime
 from io import BytesIO
 
 import pytest
 import pytest_asyncio
+from claim_rows import CLAIM, holds_on
 from mock_enterprise import routes_claims
 from mock_enterprise.documents import MAX_BYTES, read_pdf, result_chars
-from mock_enterprise.enums import ClaimStatus, HoldReason, ProcedureCode
+from mock_enterprise.enums import ClaimStatus, HoldReason
 from mock_enterprise.models import Claim, Document, PaymentHold
 from pdf_files import hidden_text_pdf, mapped_pdf, simple_pdf
 from pypdf import PdfWriter
 from sqlalchemy import delete, func, select, text, update
 
-CLAIM = "C-700001"
 SCOPES = ("documents:read", "documents:write", "documents:original")
 HELD = [ClaimStatus.RECEIVED, ClaimStatus.IN_REVIEW, ClaimStatus.APPROVED]
 NOT_HELD = [ClaimStatus.REJECTED, ClaimStatus.PAID]
@@ -25,29 +25,6 @@ NOT_HELD = [ClaimStatus.REJECTED, ClaimStatus.PAID]
 @pytest.fixture
 def headers(make_token):
     return make_token(SCOPES, azp="document-portal")
-
-
-@pytest_asyncio.fixture
-async def add_claim(client, session):
-    """Put a claim of our own beside the seeded ones."""
-
-    async def _add(claim_id=CLAIM, status=ClaimStatus.RECEIVED):
-        session.add(
-            Claim(
-                claim_id=claim_id,
-                policy_id="P-900001",
-                member_id="M-900001",
-                procedure_code=ProcedureCode.MRI_SCAN,
-                status=status,
-                amount_pence=1000,
-                incident_date=date(2026, 1, 2),
-                submitted_at=datetime.now(UTC),
-            )
-        )
-        await session.commit()
-        return claim_id
-
-    return _add
 
 
 @pytest_asyncio.fixture
@@ -85,18 +62,6 @@ async def _counts(session) -> tuple[int, int]:
     )
     await session.commit()
     return counts
-
-
-async def _holds(session, claim_id=CLAIM) -> list[PaymentHold]:
-    rows = await session.scalars(
-        select(PaymentHold)
-        .where(PaymentHold.claim_id == claim_id)
-        .order_by(PaymentHold.hold_id)
-        .execution_options(populate_existing=True)
-    )
-    found = list(rows)
-    await session.commit()
-    return found
 
 
 async def test_upload_answers_with_the_new_document(client, headers, claim):
@@ -187,7 +152,7 @@ async def test_upload_to_an_open_claim_holds_payment(
 ):
     await add_claim(status=status)
     await _uploaded(client, headers)
-    [hold] = await _holds(session)
+    [hold] = await holds_on(session)
     assert hold.reason == HoldReason.DOCUMENT_REVIEW
     assert hold.placed_by == "document-portal"
     assert hold.placed_at is not None
@@ -209,9 +174,9 @@ async def test_one_active_hold_and_a_new_one_after_release(
     client, headers, claim, session
 ):
     await _uploaded(client, headers)
-    [first] = await _holds(session)
+    [first] = await holds_on(session)
     await _uploaded(client, headers)
-    assert [h.hold_id for h in await _holds(session)] == [first.hold_id]
+    assert [h.hold_id for h in await holds_on(session)] == [first.hold_id]
 
     await session.execute(
         update(PaymentHold).values(released_at=datetime.now(UTC), released_by="test")
@@ -220,7 +185,7 @@ async def test_one_active_hold_and_a_new_one_after_release(
     assert (await _claim_file(client, headers))["on_hold"] is False
 
     await _uploaded(client, headers)
-    old, new = await _holds(session)
+    old, new = await holds_on(session)
     assert (old.hold_id, old.released_by) == (first.hold_id, "test")
     assert new.released_at is None
 

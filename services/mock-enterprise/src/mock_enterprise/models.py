@@ -52,6 +52,7 @@ claim_id_seq = Sequence("claim_id_seq", start=800000, metadata=Base.metadata)
 # Dependant IDs created via the API (D-800000...) sit above the seeded range.
 dependant_id_seq = Sequence("dependant_id_seq", start=800000, metadata=Base.metadata)
 document_id_seq = Sequence("document_id_seq", start=800000, metadata=Base.metadata)
+payment_id_seq = Sequence("payment_id_seq", start=800000, metadata=Base.metadata)
 
 
 class Member(Base):
@@ -138,6 +139,14 @@ class Correspondence(Base):
     recipient: Mapped[str] = mapped_column(String(200))
     subject: Mapped[str] = mapped_column(String(300))
     sent_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class EmailBody(Base):
+    __tablename__ = "email_bodies"
+    correspondence_id: Mapped[int] = mapped_column(
+        ForeignKey("correspondence.correspondence_id"), primary_key=True
+    )
+    body: Mapped[str] = mapped_column(Text)
 
 
 class Callback(Base):

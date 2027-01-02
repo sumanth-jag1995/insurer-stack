@@ -3,15 +3,18 @@ import os
 os.environ.setdefault("TESTCONTAINERS_RYUK_DISABLED", "true")
 
 import time
+from datetime import UTC, date, datetime
 
 import httpx
 import jwt
 import pytest
 import pytest_asyncio
+from claim_rows import CLAIM
 from cryptography.hazmat.primitives.asymmetric import rsa
 from mock_enterprise.app import create_app
 from mock_enterprise.db import create_schema, make_sessionmaker
-from mock_enterprise.models import Base, Policy
+from mock_enterprise.enums import ClaimStatus, ProcedureCode
+from mock_enterprise.models import Base, Claim, Policy
 from mock_enterprise.seed import seed
 from mock_enterprise.settings import Settings
 from sqlalchemy import select
@@ -134,6 +137,29 @@ async def client(pg_url, session, rsa_key):
     ) as c:
         yield c
     await engine.dispose()
+
+
+@pytest_asyncio.fixture
+async def add_claim(client, session):
+    """Put a claim of our own beside the seeded ones."""
+
+    async def _add(claim_id=CLAIM, status=ClaimStatus.RECEIVED):
+        session.add(
+            Claim(
+                claim_id=claim_id,
+                policy_id="P-900001",
+                member_id="M-900001",
+                procedure_code=ProcedureCode.MRI_SCAN,
+                status=status,
+                amount_pence=1000,
+                incident_date=date(2026, 1, 2),
+                submitted_at=datetime.now(UTC),
+            )
+        )
+        await session.commit()
+        return claim_id
+
+    return _add
 
 
 @pytest_asyncio.fixture

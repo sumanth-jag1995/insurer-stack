@@ -71,6 +71,7 @@ _TRUNCATE_ORDER = [
     "policy_billing",
     "idempotency_records",
     "callbacks",
+    "email_bodies",
     "correspondence",
     "payments",
     "claim_verifications",

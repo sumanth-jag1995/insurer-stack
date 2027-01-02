@@ -10,6 +10,7 @@ from pydantic import (
     field_validator,
 )
 
+from mock_enterprise.documents import storable
 from mock_enterprise.enums import (
     CallbackReason,
     CallbackWindow,
@@ -219,6 +220,30 @@ class DocumentTextOut(_Out):
     text: str
 
 
+class HoldOut(_Out):
+    claim_id: str
+    reason: HoldReason
+    placed_at: datetime
+
+
+class VerificationOut(_Out):
+    claim_id: str
+    claim_status: ClaimStatus
+    payment: PaymentOut | None
+
+
+class ReleaseOut(HoldOut):
+    released_at: datetime
+    claim_status: ClaimStatus
+    payment: PaymentOut | None
+
+
+class EmailOut(_Out):
+    correspondence_id: int
+    channel: ContactPreference
+    sent_at: datetime
+
+
 class _In(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -324,3 +349,32 @@ class PaymentDayChange(_In):
 
 class DocumentRequest(_In):
     document_type: DocumentType
+
+
+class HoldCreate(_In):
+    reason: HoldReason
+
+
+class NoFields(_In):
+    """An empty object: everything the request needs is in its path."""
+
+
+def _storable(v: str) -> str:
+    if not storable(v):
+        raise ValueError("must not contain NUL")
+    return v
+
+
+class EmailCreate(_In):
+    subject: Annotated[
+        str,
+        Field(max_length=200),
+        AfterValidator(_not_blank),
+        AfterValidator(_storable),
+    ]
+    body: Annotated[
+        str,
+        Field(max_length=4000),
+        AfterValidator(_not_blank),
+        AfterValidator(_storable),
+    ]
