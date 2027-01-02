@@ -3,3 +3,6 @@
 *.sh text eol=lf
 Makefile text eol=lf
 *.Dockerfile text eol=lf
+*.pdf binary
+# Compared byte for byte with what the generator makes.
+services/mock-enterprise/src/mock_enterprise/samples/manifest.json text eol=lf

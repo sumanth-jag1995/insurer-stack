@@ -1,0 +1,58 @@
+[
+  {
+    "document_id": "D-000001",
+    "claim_id": "C-000212",
+    "member_id": "M-000104",
+    "amount_pence": 451906,
+    "file_name": "invoice.pdf",
+    "sample": "D-000001-invoice.pdf"
+  },
+  {
+    "document_id": "D-000002",
+    "claim_id": "C-000212",
+    "member_id": "M-000104",
+    "amount_pence": 451906,
+    "file_name": "referral-letter.pdf",
+    "sample": "D-000002-referral-letter.pdf"
+  },
+  {
+    "document_id": "D-000003",
+    "claim_id": "C-000266",
+    "member_id": "M-000130",
+    "amount_pence": 38076,
+    "file_name": "invoice.pdf",
+    "sample": "D-000003-invoice.pdf"
+  },
+  {
+    "document_id": "D-000004",
+    "claim_id": "C-000475",
+    "member_id": "M-000232",
+    "amount_pence": 281680,
+    "file_name": "invoice.pdf",
+    "sample": "D-000004-invoice.pdf"
+  },
+  {
+    "document_id": "D-000005",
+    "claim_id": "C-000247",
+    "member_id": "M-000122",
+    "amount_pence": 25885,
+    "file_name": "invoice.pdf",
+    "sample": "D-000005-invoice.pdf"
+  },
+  {
+    "document_id": "D-000006",
+    "claim_id": "C-000282",
+    "member_id": "M-000137",
+    "amount_pence": 7941,
+    "file_name": "receipt.pdf",
+    "sample": "D-000006-receipt.pdf"
+  },
+  {
+    "document_id": "D-900001",
+    "claim_id": "C-900001",
+    "member_id": "M-900001",
+    "amount_pence": 38500,
+    "file_name": "claim-form.pdf",
+    "sample": "D-900001-claim-form.pdf"
+  }
+]

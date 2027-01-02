@@ -37,6 +37,7 @@ from mock_enterprise.models import (
     Payment,
     Policy,
 )
+from mock_enterprise.seed_documents import document_rows
 from mock_enterprise.seed_servicing import servicing_rows
 
 # Fixed reference "now" so seeded timestamps never depend on the wall clock.
@@ -292,6 +293,12 @@ async def seed(
             [r for r in pending if isinstance(r, Member)],
             [r for r in pending if isinstance(r, Policy)],
             rng_seed,
+        )
+    )
+    pending.extend(
+        document_rows(
+            [r for r in pending if isinstance(r, Claim)],
+            [r for r in pending if isinstance(r, Member)],
         )
     )
     await _insert_ordered(session, pending)

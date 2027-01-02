@@ -54,9 +54,14 @@ async def _claim_file(client, headers, claim_id=CLAIM) -> dict:
 
 
 async def _counts(session) -> tuple[int, int]:
+    """Documents and holds, apart from the planted member's seeded ones."""
     counts = tuple(
         [
-            await session.scalar(select(func.count()).select_from(model))
+            await session.scalar(
+                select(func.count())
+                .select_from(model)
+                .where(model.claim_id != "C-900001")
+            )
             for model in (Document, PaymentHold)
         ]
     )
