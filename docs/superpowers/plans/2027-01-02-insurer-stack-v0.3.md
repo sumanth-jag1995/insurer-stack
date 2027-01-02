@@ -62,32 +62,52 @@
 ```python
 def test_read_pdf_finds_visible_and_hidden_text_in_order():
     out = read_pdf(hidden_text_pdf())
-    marks = ["Title: TITLE-MARK", "Author: AUTHOR-MARK", "Subject: SUBJECT-MARK",
-             "Keywords: KEYWORDS-MARK", "VISIBLE-MARK", "WHITE-MARK", "TINY-MARK",
-             "INVISIBLE-MARK", "OFFPAGE-MARK", "ALT-MARK"]
+    marks = [
+        "Title: TITLE-MARK",
+        "Author: AUTHOR-MARK",
+        "Subject: SUBJECT-MARK",
+        "Keywords: KEYWORDS-MARK",
+        "VISIBLE-MARK",
+        "WHITE-MARK",
+        "TINY-MARK",
+        "INVISIBLE-MARK",
+        "OFFPAGE-MARK",
+        "ALT-MARK",
+    ]
     positions = [out.text.index(m) for m in marks]
     assert positions == sorted(positions)
     assert out.pages == 1
     assert "hidden" not in out.text.lower()
 
+
 def test_read_pdf_keeps_invisible_unicode():
     text = "A\U000e0048\U000e0049\u200bZ"
     assert text in read_pdf(mapped_pdf(text)).text
 
-def test_read_pdf_without_any_text_is_empty(): ...      # blank page, no metadata -> text == "", pages == 1
+
+def test_read_pdf_without_any_text_is_empty(): ...  # blank page, no metadata -> text == "", pages == 1
+
 
 @pytest.mark.parametrize("data", [b"", b"hello", b"%PDF-1.7\nxx", simple_pdf()[:200]])
 def test_read_pdf_refuses_what_is_not_a_pdf(data):
-    with pytest.raises(DocumentRefused, match="not a readable PDF"): read_pdf(data)
+    with pytest.raises(DocumentRefused, match="not a readable PDF"):
+        read_pdf(data)
 
-def test_read_pdf_refuses_encrypted_files(): ...        # user password, and owner password only -> match "encrypted"
-def test_read_pdf_allows_20_pages_and_refuses_21(): ... # match "20 pages"
+
+def test_read_pdf_refuses_encrypted_files(): ...  # user password, and owner password only -> match "encrypted"
+def test_read_pdf_allows_20_pages_and_refuses_21(): ...  # match "20 pages"
 def test_read_pdf_refuses_characters_the_database_cannot_store(): ...  # mapped_pdf("A\x00B") -> match "can't be stored"
-def test_read_pdf_survives_a_looping_structure(): ...   # /StructTreeRoot whose /K points back to itself: returns, ALT once
-def test_read_pdf_survives_very_deep_structure(): ...   # 5,000 nested /K levels: returns or DocumentRefused, no RecursionError
+def test_read_pdf_survives_a_looping_structure(): ...  # /StructTreeRoot whose /K points back to itself: returns, ALT once
+def test_read_pdf_survives_very_deep_structure(): ...  # 5,000 nested /K levels: returns or DocumentRefused, no RecursionError
+
 
 def test_result_chars_matches_the_json_a_tool_returns():
-    args = dict(document_id="D-800000", claim_id="C-000001", file_name='a"b.pdf', text='x\n"\\\x01\u200b')
+    args = dict(
+        document_id="D-800000",
+        claim_id="C-000001",
+        file_name='a"b.pdf',
+        text='x\n"\\\x01\u200b',
+    )
     assert result_chars(**args) == len(pydantic_core.to_json(args, indent=2).decode())
 ```
 
