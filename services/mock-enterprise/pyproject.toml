@@ -13,6 +13,7 @@ dependencies = [
     "uvicorn>=0.54.0",
     "tzdata>=2026.5",
     "toolgate-idp",
+    "pypdf>=7.4",
 ]
 
 [tool.uv.sources]

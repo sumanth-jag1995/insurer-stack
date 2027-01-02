@@ -16,6 +16,7 @@ dev = [
     "opentelemetry-sdk>=1.45.1",
     "pyyaml>=6.0.3",
     "openinference-instrumentation-langchain>=0.1.94",
+    "fpdf2>=2.9.1",
 ]
 
 [tool.uv]
@@ -26,7 +27,7 @@ members = ["services/*", "packages/*"]
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
-pythonpath = ["."]
+pythonpath = [".", "services/mock-enterprise/tests"]
 testpaths = ["tests", "services/mock-enterprise/tests", "services/mcp-servers/tests", "packages/toolgate-idp/tests", "packages/servicing-agent/tests"]
 addopts = "--import-mode=importlib"
 markers = [
