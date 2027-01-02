@@ -104,3 +104,55 @@ def test_small_pdf_reads_back_as_its_text(monkeypatch):
     smoke_claims = importlib.import_module("smoke_claims")
     found = extract_pdf(smoke_claims.small_pdf("SMOKE-MARK 1"))
     assert (found.text.strip(), found.pages) == ("SMOKE-MARK 1", 1)
+
+
+@pytest.fixture
+def smoke_claims(monkeypatch):
+    monkeypatch.syspath_prepend(str(ROOT / "scripts"))
+    return importlib.import_module("smoke_claims")
+
+
+async def test_the_claims_login_is_the_tool_servers_own(
+    smoke_claims, tmp_path, monkeypatch
+):
+    env = tmp_path / ".env"
+    env.write_text("CLAIMS_PROCESSING_CLIENT_SECRET=dummy-claims\n")
+    sent = []
+
+    def handler(request):
+        sent.append({k: v[0] for k, v in parse_qs(request.content.decode()).items()})
+        return httpx.Response(200, json={"access_token": "token"})
+
+    _answer_with(monkeypatch, handler)
+    assert await smoke_claims.claims_token(env) == "token"
+    assert sent == [
+        {
+            "grant_type": "client_credentials",
+            "client_id": "claims-processing",
+            "client_secret": "dummy-claims",
+        }
+    ]
+
+
+@pytest.mark.parametrize(("status", "ok"), [(403, True), (401, False), (200, False)])
+async def test_the_claims_login_must_be_forbidden_to_upload_and_fetch(
+    smoke_claims, monkeypatch, status, ok
+):
+    sent, results = [], []
+
+    def handler(request):
+        sent.append(
+            (request.method, request.url.path, request.headers["authorization"])
+        )
+        return httpx.Response(status)
+
+    _answer_with(monkeypatch, handler)
+    monkeypatch.setattr(
+        smoke_claims, "check", lambda name, ok, detail="": results.append(ok)
+    )
+    await smoke_claims.check_claims_login("claims", "C-000001", "D-000009", b"%PDF")
+    assert sent == [
+        ("POST", "/claims/C-000001/documents", "Bearer claims"),
+        ("GET", "/documents/D-000009/file", "Bearer claims"),
+    ]
+    assert results == [ok, ok]

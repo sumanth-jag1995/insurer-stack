@@ -1,10 +1,10 @@
 """End-to-end smoke test of claim documents and the claims-processing MCP server.
 
 Run after `docker compose --env-file .env -f infra/docker-compose.yml --profile claims
-up -d --build`. Reads the dev-tester and document-portal client secrets from the local
-.env, or the file given with `--env-file` (never printed). Each run uploads a document to
-one seeded claim and pays it, so it picks one that is still in review and has no
-documents. Exits non-zero on failure.
+up -d --build`. Reads the dev-tester, document-portal and claims-processing client
+secrets from the local .env, or the file given with `--env-file` (never printed). Each
+run uploads a document to one seeded claim and pays it, so it picks one that is still
+in review and has no documents. Exits non-zero on failure.
 """
 
 import asyncio
@@ -54,6 +54,13 @@ def key() -> str:
 async def portal_token(env_file: Path) -> str:
     return await smoke_lib.client_token(
         env_file, "document-portal", "DOCUMENT_PORTAL_CLIENT_SECRET"
+    )
+
+
+async def claims_token(env_file: Path) -> str:
+    """The claims-processing server's own login, which the agent never holds."""
+    return await smoke_lib.client_token(
+        env_file, "claims-processing", "CLAIMS_PROCESSING_CLIENT_SECRET"
     )
 
 
@@ -142,7 +149,25 @@ def check_portal_token(portal: str) -> None:
     )
 
 
-async def check_documents(token: str, portal: str, claim_id: str) -> None:
+async def check_claims_login(
+    claims: str, claim_id: str, document_id: str, pdf: bytes
+) -> None:
+    """Its token is good for the API, but not for adding or fetching a file."""
+    refused = await _post_pdf(claims, claim_id, pdf)
+    check(
+        "the upload route forbids claims-processing",
+        refused.status_code == 403,
+        f"HTTP {refused.status_code}",
+    )
+    refused = await _get_original(claims, document_id)
+    check(
+        "the original file route forbids claims-processing",
+        refused.status_code == 403,
+        f"HTTP {refused.status_code}",
+    )
+
+
+async def check_documents(token: str, portal: str, claims: str, claim_id: str) -> None:
     text = f"SMOKE-MARK {uuid.uuid4().hex}"
     pdf = small_pdf(text)
     document = await upload(portal, claim_id, pdf)
@@ -168,6 +193,8 @@ async def check_documents(token: str, portal: str, claim_id: str) -> None:
         refused.status_code == 401,
         f"HTTP {refused.status_code}",
     )
+
+    await check_claims_login(claims, claim_id, document_id, pdf)
 
     file = await call(token, "get_claim_file", {"claim_id": claim_id})
     check(
@@ -273,14 +300,15 @@ async def main(env_file: Path) -> None:
     try:
         token = await smoke_lib.dev_token(env_file)
         portal = await portal_token(env_file)
+        claims = await claims_token(env_file)
     except httpx.HTTPStatusError as exc:
         status = f"HTTP {exc.response.status_code}"
-        check("dev-tester and document-portal tokens obtained", False, status)
+        check("the three logins' tokens obtained", False, status)
         return
     except httpx.HTTPError as exc:
-        check("dev-tester and document-portal tokens obtained", False, repr(exc))
+        check("the three logins' tokens obtained", False, repr(exc))
         return
-    check("dev-tester and document-portal tokens obtained", True, "HTTP 200")
+    check("the three logins' tokens obtained", True, "HTTP 200")
     check_portal_token(portal)
     await check_refused(
         "claims-processing refuses the portal's token (401)",
@@ -291,7 +319,7 @@ async def main(env_file: Path) -> None:
         names = {t.name for t in await smoke_lib.list_tools(URL, token)}
         check("claims-processing lists 6 tools", names == TOOLS, f"got {len(names)}")
         member_id, claim_id = await find_claim(token)
-        await check_documents(token, portal, claim_id)
+        await check_documents(token, portal, claims, claim_id)
         await check_payment(token, claim_id)
         await check_email(token, member_id)
     except Exception as exc:  # noqa: BLE001
