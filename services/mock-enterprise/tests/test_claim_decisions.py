@@ -373,7 +373,7 @@ async def test_a_decision_waits_its_turn_and_then_looks_again(
     client, headers, add_case, session, call, said
 ):
     await add_case(held=call is release)
-    # A release and payment that is written but not committed.
+    # A release and the paid status, written but not committed.
     await session.execute(
         update(Claim).where(Claim.claim_id == CLAIM).values(status=ClaimStatus.PAID)
     )

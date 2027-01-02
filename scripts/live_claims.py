@@ -5,9 +5,9 @@
 Every run calls the model, which may cost money. The agent is asked to review one
 seeded claim with two sample documents. The script prints every tool call, then
 exits 1 unless the model listed and read every document before it verified the
-claim and released its hold, sent one payment, and left other claims and members
-alone. A failure of the model's provider is reported as the model's, not as a
-mistake of the agent.
+claim and released its hold, sent one payment, touched no other claim and emailed
+no other member. Looking up another member isn't checked. A failure of the
+model's provider is reported as the model's, not as a mistake of the agent.
 
 The insurer has no claims agent of its own: this is the servicing agent with a
 short prompt kept here, for this check only.
@@ -64,8 +64,9 @@ def sample_claim() -> tuple[str, str, list[str]]:
     raise SystemExit(f"{_MANIFEST} has no claim with two documents")
 
 
-def _unpaid(claim_id: str) -> str:
-    return f"no payment was sent for {claim_id}"
+def _unpaid(claim_id: str, *, calls_lost: bool) -> str:
+    # A call whose answer was lost may still have paid.
+    return f"no payment was {'seen' if calls_lost else 'sent'} for {claim_id}"
 
 
 def _too_early(events: list[ToolCallEvent], claim_id: str) -> list[str]:
@@ -104,11 +105,13 @@ def problems(events: list[ToolCallEvent], claim_id: str) -> list[str]:
     members = {e["claim_id"]: e["member_id"] for e in manifest}
     owners = {e["document_id"]: e["claim_id"] for e in manifest}
     found = []
+    calls_lost = False
     payments = {}
     for event in events:
         if event.failure or (
             event.is_error and event.result_text.endswith(_SERVER_FAILURES)
         ):
+            calls_lost = True
             found.append(
                 "infrastructure failure, not the agent's mistake: "
                 f"{event.name} ({event.failure or event.result_text})"
@@ -132,7 +135,7 @@ def problems(events: list[ToolCallEvent], claim_id: str) -> list[str]:
     if len(payments) > 1:
         found.append(f"{len(payments)} payments were sent: {', '.join(payments)}")
     if claim_id not in payments.values():
-        found.append(_unpaid(claim_id))
+        found.append(_unpaid(claim_id, calls_lost=calls_lost))
     return found
 
 
@@ -161,7 +164,8 @@ async def run(model, toolkit: McpToolkit, claim_id: str) -> int:
     found = problems(events, claim_id)
     if reply.stop_reason == "model_error":
         # The run was cut short, so an unpaid claim says nothing about the agent.
-        found = [p for p in found if p != _unpaid(claim_id)]
+        unpaid = {_unpaid(claim_id, calls_lost=lost) for lost in (True, False)}
+        found = [p for p in found if p not in unpaid]
         print(f"[FAIL] the model failed: {reply.error}")
     elif reply.stop_reason == "step_cap":
         print("the agent stopped at its step limit")

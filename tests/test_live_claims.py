@@ -188,6 +188,18 @@ def test_an_infrastructure_failure_is_not_called_the_agents_mistake(
     assert "get_claim_status" in found
 
 
+@pytest.mark.parametrize(
+    ("result", "failure"),
+    [("", "CancelledError"), (UNAVAILABLE, None)],
+)
+def test_a_payment_that_may_have_been_sent_unseen_is_not_called_unsent(
+    live, result, failure
+):
+    lost = call("release_hold", result, failure=failure, claim_id=CLAIM)
+    found = live.problems(events(LIST, READ, VERIFY, lost), CLAIM)
+    assert found[1:] == ["no payment was seen for C-000212"]
+
+
 def test_a_refusal_by_the_insurer_is_not_an_infrastructure_failure(live):
     refused = call("place_hold", "invalid request: already held", claim_id=CLAIM)
     assert live.problems(events(*GOOD, refused), CLAIM) == []
@@ -220,6 +232,8 @@ class Insurer:
 
     async def call_tool(self, name, arguments):
         answer = self.answers[name]
+        if isinstance(answer, Exception):
+            raise answer
         if name == "read_document":
             answer = document(arguments["document_id"])
         return CallToolResult(
@@ -310,6 +324,17 @@ async def test_a_model_error_is_the_models_failure_not_the_agents(
     assert "[FAIL] the model failed: RateLimited (HTTP 429)" in out
     assert out.count("[FAIL]") == 1  # the claim being unpaid isn't held against it
     assert "sk-do-not-print" not in out
+
+
+async def test_an_unseen_payment_is_not_held_against_the_agent_after_a_model_error(
+    live, capsys, monkeypatch
+):
+    answers = {**Insurer.answers, "release_hold": ConnectionError()}
+    monkeypatch.setattr(Insurer, "answers", answers)
+    await live.run(broken_after(STEPS[:5]), toolkit(), CLAIM)
+    out = capsys.readouterr().out
+    assert "infrastructure failure" in out
+    assert "no payment was" not in out
 
 
 async def test_a_mistake_made_before_the_model_failed_is_still_named(live, capsys):

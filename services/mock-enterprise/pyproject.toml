@@ -1,6 +1,6 @@
 [project]
 name = "mock-enterprise"
-version = "0.2.0"
+version = "0.3.0"
 description = "Mock enterprise system (synthetic data) for Toolgate"
 requires-python = ">=3.12"
 dependencies = [

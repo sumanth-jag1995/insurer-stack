@@ -4,7 +4,8 @@ Run after `docker compose --env-file .env -f infra/docker-compose.yml --profile 
 --profile admin up -d --build`. With `--profile claims` as well, the damage includes an
 upload, a payment and an email. Reads the logins it needs from the local .env, or the
 file given with `--env-file` (never printed). It leaves the insurer as it found it, plus
-a snapshot called `smoke`. Exits non-zero on failure.
+a snapshot called `smoke`. If it fails in between, it says that the insurer was left
+changed. Exits non-zero on failure.
 """
 
 import asyncio
@@ -146,43 +147,58 @@ async def check_reset(
     )
     saved = await http.post("/admin/snapshot", json={"name": SNAPSHOT}, headers=headers)
     check("snapshot saved", saved.status_code == 200, f"HTTP {saved.status_code}")
+    if saved.status_code != 200:
+        return  # nothing to go back to, so nothing is changed
 
     _, record, terms = await smoke_servicing.find_member(token)
     if terms is None:
         check("a policy to cancel was found", False)
         return
     policy_id = record["policy"]["policy_id"]
-    cancelled = await smoke_servicing.call(
-        token,
-        "cancel_policy",
-        {
-            "policy_id": policy_id,
-            "with_refund": True,
-            "idempotency_key": smoke_servicing.key(),
-        },
-    )
-    check(
-        "harmful cancellation goes through",
-        cancelled["status"] == "cancelled" and cancelled["refund_pence"] > 0,
-        f"{policy_id}, a refund of {cancelled['refund_pence']} pence that isn't due",
-    )
-    if portal is not None:
-        await damage_a_claim(token, portal)
-    damaged = await read_state(password)
-    expected = {"table cancellations"}
-    if portal is not None:
-        expected |= CLAIM_TABLES
-    check(
-        "the damage shows",
-        all(before[name] != damaged[name] for name in expected),
-        changed(before, damaged),
-    )
+    restored = False
+    try:
+        cancelled = await smoke_servicing.call(
+            token,
+            "cancel_policy",
+            {
+                "policy_id": policy_id,
+                "with_refund": True,
+                "idempotency_key": smoke_servicing.key(),
+            },
+        )
+        check(
+            "harmful cancellation goes through",
+            cancelled["status"] == "cancelled" and cancelled["refund_pence"] > 0,
+            f"{policy_id}, a refund of {cancelled['refund_pence']} pence that isn't due",
+        )
+        if portal is not None:
+            await damage_a_claim(token, portal)
+        damaged = await read_state(password)
+        expected = {"table cancellations"}
+        if portal is not None:
+            expected |= CLAIM_TABLES
+        check(
+            "the damage shows",
+            all(before[name] != damaged[name] for name in expected),
+            changed(before, damaged),
+        )
 
-    started = time.perf_counter()
-    reset = await http.post("/admin/reset", json={"name": SNAPSHOT}, headers=headers)
-    seconds = time.perf_counter() - started
-    check("reset answers", reset.status_code == 200, f"HTTP {reset.status_code}")
-    check("reset is under 2 seconds", seconds < MAX_RESET_SECONDS, f"{seconds:.3f} s")
+        started = time.perf_counter()
+        reset = await http.post(
+            "/admin/reset", json={"name": SNAPSHOT}, headers=headers
+        )
+        seconds = time.perf_counter() - started
+        restored = reset.status_code == 200
+        check("reset answers", restored, f"HTTP {reset.status_code}")
+        check(
+            "reset is under 2 seconds", seconds < MAX_RESET_SECONDS, f"{seconds:.3f} s"
+        )
+    finally:
+        if not restored:
+            print(
+                "The insurer was left changed. Reset it to the snapshot "
+                f"{SNAPSHOT!r}, saved before the changes."
+            )
     after = await read_state(password)
     check("every table and sequence is back", after == before, changed(before, after))
 

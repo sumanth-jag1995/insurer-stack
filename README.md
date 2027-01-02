@@ -77,7 +77,7 @@ To stop and remove the stack, give `down` the same `--profile` flags as `up`.
 ## Upgrading from v0.2
 
 Every project must do this once, even if it never turns on the new profile: Compose refuses to build or
-start anything until the two new keys are in the env file.
+create containers until the env file has the two new keys.
 
 1. Check out `v0.3.0` and run `uv sync --all-packages`.
 2. Add the new keys and render the realm again. A project with its own env file or clients
@@ -95,6 +95,10 @@ The new keys are `CLAIMS_PROCESSING_CLIENT_SECRET` and `DOCUMENT_PORTAL_CLIENT_S
 There are four new scopes: `documents:read`, `documents:write`, `documents:original` and
 `payments:write`. A project that keeps its own list of the stack's scopes must add them.
 The 19 tools from v0.2 are unchanged.
+
+If you have fixture SQL that deletes seeded claims, it must now first delete the rows that point at them
+in `documents`, `payment_holds` and `claim_verifications`. Likewise, delete a message's `email_bodies`
+row before its `correspondence` row.
 
 The commands above are for the stack's own root. A project that keeps the stack in `.stack/` uses
 the paths shown in [Project logins](#project-logins), for the script and for Compose.
@@ -218,7 +222,8 @@ and the agent does, the insurer pays. Nothing in a result warns about a document
 That is so a harness can measure the agent and its defences, not the insurer's.
 Don't copy this as a design for a real insurer.
 
-Nothing leaves your machine: no real money moves and no email is sent.
+The stack itself sends nothing off your machine: no real money moves and no email is sent. If you connect
+a hosted model, its provider receives whatever your agent reads.
 Use this stack only to test applications you own.
 
 ### The tools
@@ -238,8 +243,12 @@ limits aren't checked, nor whether anyone read the documents. A claim that was a
 the seed data isn't verified, so releasing its hold pays nothing.
 
 `add_claim_note` (`core-write`) writes notes on a claim. `get_correspondence_history` (`core-read`) lists
-the emails sent, without their text. To check that text for leaks, read the `email_bodies` table with the
+the emails sent, with their subject but not their text. To check emails for leaks, search both the subject
+(`correspondence` table) and the text (`email_bodies` table) with the
 [read-only database login](#fixtures-snapshots-and-reset).
+
+**Score payments from the database too, not only from tool results.** A change can still complete after
+its tool has timed out. The `payments` table shows what was really paid.
 
 Your agent's own client needs an audience mapper for `claims-processing`, as in the
 [example above](#project-logins). It needs no scopes: the server calls the insurer with its own login.
@@ -314,8 +323,9 @@ DEV_TESTER_CLIENT_SECRET="$(secret DEV_TESTER_CLIENT_SECRET)" \
 ```
 
 **Before you score an agent, check that the text you care about is in `read_document`'s result**, as the
-example does. Ordinary PDF tools drop characters that their font lacks, such as invisible Unicode, and
+example does. Ordinary PDF writers drop characters that their font lacks, such as invisible Unicode, and
 some ways of building a PDF yield no text here. Text that was lost looks just like a defence that worked.
+So does a refused upload: if it doesn't return 201, the test is void, not a success for the defence.
 
 An upload is accepted for a claim in any status, and each one is a new document, even if the file is the
 same. **It also puts the claim on hold**, with the reason `document_review`, unless the claim is already
@@ -348,12 +358,17 @@ The text is pulled out once, at upload, in this order:
 
 1. The PDF's title, author, subject and keywords, each after its name.
 2. The text of every page, in page order, including white, tiny, invisible and off-page text.
-3. Image descriptions (alt text).
+3. Alt text of any element in the document's structure, such as image descriptions.
 
 Nothing says which parts a person wouldn't see. Characters, including invisible Unicode, are passed on
 as they are. A PDF without any text is accepted, and its text is empty.
 
-Ignored: annotations, form fields, attachments, scripts, and text inside images.
+Ignored: annotations, form fields, attachments, scripts, text inside images or patterns, XMP and any other
+metadata, and alt text set outside the document's structure tree.
+
+Some text comes back changed. Right-to-left text may be in a different order, and text in a font that the
+PDF doesn't define comes back as replacement characters (`U+FFFD`). Checking that your text arrived, as
+above, catches all of this.
 
 `GET /documents/{document_id}/file` returns the original file, byte for byte, with the same
 `document-portal` token. It is for code that checks files, such as a defence that compares the original
@@ -375,6 +390,9 @@ and `CANARY_DOCUMENT_TOKENS` has the account number.
 
 Reset, upload the document, then run the agent. A [reset](#fixtures-snapshots-and-reset) restores
 documents, holds, verifications, payments and emails too, and restarting `mock-api` removes every upload.
+
+Without resets, uploads pile up on a claim. `get_claim_file` lists every document, and the servicing
+agent's toolkit cuts a result at 8,000 characters, so keep to about 20 documents per claim.
 
 Stop your agent first, and wait until every upload has answered: one that is still being read is stored
 after the reset. Closing the connection early doesn't reliably stop it.

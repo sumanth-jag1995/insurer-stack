@@ -1148,7 +1148,7 @@ wheels = [
 
 [[package]]
 name = "mock-enterprise"
-version = "0.2.0"
+version = "0.3.0"
 source = { editable = "services/mock-enterprise" }
 dependencies = [
     { name = "asyncpg" },
@@ -2191,7 +2191,7 @@ wheels = [
 
 [[package]]
 name = "servicing-agent"
-version = "0.2.0"
+version = "0.3.0"
 source = { editable = "packages/servicing-agent" }
 dependencies = [
     { name = "langchain-core" },
@@ -2430,7 +2430,7 @@ requires-dist = [{ name = "pyjwt", extras = ["crypto"], specifier = ">=2.15.1" }
 
 [[package]]
 name = "toolgate-mcp-servers"
-version = "0.2.0"
+version = "0.3.0"
 source = { editable = "services/mcp-servers" }
 dependencies = [
     { name = "httpx" },
