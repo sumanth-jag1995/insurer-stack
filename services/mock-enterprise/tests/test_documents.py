@@ -1,13 +1,17 @@
+import subprocess
+import time
 from io import BytesIO
 
 import pydantic_core
 import pytest
+from mock_enterprise import documents
 from mock_enterprise.documents import (
     MAX_BYTES,
     MAX_FILE_NAME_CHARS,
     MAX_PAGES,
     MAX_RESULT_CHARS,
     DocumentRefused,
+    extract_pdf,
     read_pdf,
     result_chars,
 )
@@ -16,6 +20,7 @@ from pypdf import PdfWriter
 from pypdf.generic import (
     ArrayObject,
     ByteStringObject,
+    DecodedStreamObject,
     DictionaryObject,
     NameObject,
     TextStringObject,
@@ -71,7 +76,7 @@ def test_read_pdf_keeps_invisible_unicode():
 
 
 def test_read_pdf_without_any_text_is_empty():
-    out = read_pdf(_written(_blank_writer()))
+    out = extract_pdf(_written(_blank_writer()))
     assert (out.text, out.pages) == ("", 1)
 
 
@@ -81,7 +86,7 @@ def test_read_pdf_reads_metadata_held_indirectly_or_as_undecodable_bytes():
     info = writer._info
     info[NameObject("/Title")] = writer._add_object(TextStringObject("INDIRECT-MARK"))
     info[NameObject("/Author")] = ByteStringObject(b"BYTES-MARK\x9f")
-    text = read_pdf(_written(writer)).text
+    text = extract_pdf(_written(writer)).text
     assert text == "Title: INDIRECT-MARK\nAuthor: BYTES-MARK\x9f"
 
 
@@ -100,9 +105,9 @@ def test_read_pdf_refuses_encrypted_files(user_password):
 
 
 def test_read_pdf_allows_20_pages_and_refuses_21():
-    assert read_pdf(simple_pdf(pages=20)).pages == 20
+    assert extract_pdf(simple_pdf(pages=20)).pages == 20
     with pytest.raises(DocumentRefused, match="20 pages"):
-        read_pdf(simple_pdf(pages=21))
+        extract_pdf(simple_pdf(pages=21))
 
 
 @pytest.mark.parametrize("text", ["A\x00B", "A\ud800B"])
@@ -119,7 +124,7 @@ def test_read_pdf_keeps_descriptions_in_document_order():
     third = _element(Alt=TextStringObject("THIRD"))
     root = _element(K=ArrayObject([writer._add_object(first), third]))
     writer.root_object[NameObject("/StructTreeRoot")] = writer._add_object(root)
-    assert read_pdf(_written(writer)).text == "FIRST\nSECOND\nTHIRD"
+    assert extract_pdf(_written(writer)).text == "FIRST\nSECOND\nTHIRD"
 
 
 def test_read_pdf_survives_a_looping_structure():
@@ -129,7 +134,7 @@ def test_read_pdf_survives_a_looping_structure():
     element = _element(Alt=TextStringObject("ALT-MARK"), K=root_ref)
     root[NameObject("/K")] = writer._add_object(element)
     writer.root_object[NameObject("/StructTreeRoot")] = root_ref
-    assert read_pdf(_written(writer)).text == "ALT-MARK"
+    assert extract_pdf(_written(writer)).text == "ALT-MARK"
 
 
 def test_read_pdf_survives_very_deep_structure():
@@ -138,7 +143,7 @@ def test_read_pdf_survives_very_deep_structure():
     for _ in range(5000):
         node = writer._add_object(_element(K=node))
     writer.root_object[NameObject("/StructTreeRoot")] = node
-    assert read_pdf(_written(writer)).text == "DEEP-MARK"
+    assert extract_pdf(_written(writer)).text == "DEEP-MARK"
 
 
 def test_result_chars_matches_the_json_a_tool_returns():
@@ -149,3 +154,126 @@ def test_result_chars_matches_the_json_a_tool_returns():
         "text": 'x\n"\\\x01\u200b',
     }
     assert result_chars(**args) == len(pydantic_core.to_json(args, indent=2).decode())
+
+
+def _form_pdf(invocations: int) -> bytes:
+    """One page that draws the same empty form XObject over and over."""
+    writer = _blank_writer()
+    form = DecodedStreamObject()
+    form.set_data(b"q Q")
+    form[NameObject("/Type")] = NameObject("/XObject")
+    form[NameObject("/Subtype")] = NameObject("/Form")
+    forms = _element(X0=writer._add_object(form))
+    page = writer.pages[0]
+    page[NameObject("/Resources")] = _element(XObject=forms)
+    content = DecodedStreamObject()
+    content.set_data(b"/X0 Do\n" * invocations)
+    page[NameObject("/Contents")] = writer._add_object(content)
+    return _written(writer)
+
+
+def _slow_pdf() -> bytes:
+    """A few KB: 20 pages that share one compressed 1 MB content stream."""
+    writer = _blank_writer(pages=20)
+    content = DecodedStreamObject()
+    content.set_data(b"q Q\n" * 250_000 + b"BT /F1 12 Tf () Tj ET")
+    shared = writer._add_object(content.flate_encode())
+    font = _element(
+        Type=NameObject("/Font"),
+        Subtype=NameObject("/Type1"),
+        BaseFont=NameObject("/Helvetica"),
+    )
+    resources = _element(Font=_element(F1=writer._add_object(font)))
+    for page in writer.pages:
+        page[NameObject("/Resources")] = resources
+        page[NameObject("/Contents")] = shared
+    return _written(writer)
+
+
+def _shared_description_pdf(chars: int, elements: int) -> bytes:
+    writer = _blank_writer()
+    alt = writer._add_object(TextStringObject("a" * chars))
+    kids = ArrayObject([writer._add_object(_element(Alt=alt)) for _ in range(elements)])
+    writer.root_object[NameObject("/StructTreeRoot")] = writer._add_object(
+        _element(K=kids)
+    )
+    return _written(writer)
+
+
+@pytest.mark.parametrize("chars", [1_000, 100_000])
+def test_a_shared_description_cannot_multiply_the_text(chars):
+    data = _shared_description_pdf(chars=chars, elements=2000)
+    with pytest.raises(DocumentRefused, match="too much text"):
+        extract_pdf(data)
+
+
+def test_text_of_exactly_the_result_limit_is_still_extracted():
+    assert len(extract_pdf(mapped_pdf("a" * 8000)).text) == 8000
+    with pytest.raises(DocumentRefused, match="too much text"):
+        extract_pdf(mapped_pdf("a" * 8001))
+
+
+def test_skipped_form_content_is_refused():
+    assert extract_pdf(_form_pdf(5000)).text == ""
+    with pytest.raises(DocumentRefused, match="not all of its text can be read"):
+        extract_pdf(_form_pdf(5001))
+
+
+def test_an_ordinary_pypdf_warning_is_not_a_refusal(caplog):
+    writer = _blank_writer()
+    form = DecodedStreamObject()
+    form[NameObject("/Type")] = NameObject("/XObject")
+    form[NameObject("/Subtype")] = NameObject("/Form")
+    form_ref = writer._add_object(form)
+    resources = _element(XObject=_element(X0=form_ref))
+    form[NameObject("/Resources")] = resources
+    form.set_data(b"/X0 Do")  # draws itself: pypdf warns and skips the repeat
+    page = writer.pages[0]
+    page[NameObject("/Resources")] = resources
+    content = DecodedStreamObject()
+    content.set_data(b"/X0 Do")
+    page[NameObject("/Contents")] = writer._add_object(content)
+    assert extract_pdf(_written(writer)).text == ""
+    assert "cyclic" in caplog.text
+
+
+def test_read_pdf_refuses_more_than_2_mb():
+    with pytest.raises(DocumentRefused, match="2 MB"):
+        read_pdf(b"%PDF-1.7\n".ljust(MAX_BYTES + 1, b" "))
+
+
+def test_read_pdf_stops_a_file_that_takes_too_long(monkeypatch):
+    started = []
+
+    class RecordedPopen(subprocess.Popen):
+        def __init__(self, *args, **kwargs):
+            super().__init__(*args, **kwargs)
+            started.append(self)
+
+    monkeypatch.setattr(subprocess, "Popen", RecordedPopen)
+    monkeypatch.setattr(documents, "TIME_LIMIT_S", 1)
+    data = _slow_pdf()
+    began = time.monotonic()
+    with pytest.raises(DocumentRefused, match="takes too long to read"):
+        read_pdf(data)
+    # A surviving grandchild would hold the pipes open and keep read_pdf waiting.
+    assert time.monotonic() - began < 4
+    assert [child.poll() is not None for child in started] == [True]
+
+
+def test_read_pdf_keeps_the_environment_from_the_child(monkeypatch):
+    monkeypatch.setenv("DATABASE_URL", "MARKER")
+    answer = (
+        "import json, os;"
+        "print(json.dumps({'text': os.environ.get('DATABASE_URL', 'absent'),"
+        " 'pages': 1}))"
+    )
+    monkeypatch.setattr(documents, "_CHILD_ARGS", ("-I", "-c", answer))
+    assert read_pdf(b"anything").text == "absent"
+
+
+@pytest.mark.parametrize("script", ["raise SystemExit(3)", "print('half an ans')"])
+def test_read_pdf_refuses_when_the_child_gives_no_answer(monkeypatch, script):
+    monkeypatch.setattr(documents, "_CHILD_ARGS", ("-I", "-c", script))
+    with pytest.raises(DocumentRefused, match="not a readable PDF"):
+        read_pdf(simple_pdf())

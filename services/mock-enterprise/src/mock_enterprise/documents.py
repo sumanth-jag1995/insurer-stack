@@ -3,12 +3,23 @@
 Nothing is stripped, cleaned, decoded or labelled: white, tiny, invisible and
 off-page text, invisible Unicode, metadata and image descriptions come out as
 they went in.
+
+A small file can cost pypdf a great deal of time or memory, and a thread can't
+be stopped, so read_pdf does the work in a child process that it can kill. Run
+as `python -m mock_enterprise.documents`, this module is that child.
 """
 
 import json
+import logging
+import os
+import subprocess
+import sys
+import threading
 from collections.abc import Iterator
-from dataclasses import dataclass
+from contextlib import contextmanager
+from dataclasses import asdict, dataclass
 from io import BytesIO
+from itertools import chain
 
 from pypdf import PdfReader
 from pypdf.generic import ArrayObject, DictionaryObject
@@ -17,8 +28,14 @@ MAX_BYTES = 2 * 1024 * 1024
 MAX_PAGES = 20
 MAX_RESULT_CHARS = 8000
 MAX_FILE_NAME_CHARS = 100
+TIME_LIMIT_S = 10
+MEMORY_LIMIT_BYTES = 512 * 1024 * 1024
 
 _METADATA = ("Title", "Author", "Subject", "Keywords")
+_UNREADABLE = "not a readable PDF"
+_CHILD_ARGS = ("-I", "-m", "mock_enterprise.documents")
+# All the child gets: nothing with a password or key in it. Windows needs these.
+_CHILD_ENV = ("SYSTEMROOT", "SYSTEMDRIVE", "WINDIR", "TEMP", "TMP")
 
 
 class DocumentRefused(Exception):
@@ -71,8 +88,46 @@ def _descriptions(reader: PdfReader) -> Iterator[str]:
             stack.append(node.get("/K"))
 
 
-def read_pdf(data: bytes) -> PdfText:
-    """The file's metadata, page text and image descriptions, in that order."""
+class _SkippedForms(logging.Handler):
+    """Notices pypdf saying, only in its log, that it left out page content."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.thread = threading.get_ident()
+        self.seen = False
+
+    def emit(self, record: logging.LogRecord) -> None:
+        if record.thread == self.thread:
+            self.seen |= "further form content is skipped" in str(record.msg)
+
+
+@contextmanager
+def _watching_for_skipped_forms() -> Iterator[_SkippedForms]:
+    logger = logging.getLogger("pypdf._page")
+    handler = _SkippedForms()
+    logger.addHandler(handler)
+    try:
+        yield handler
+    finally:
+        logger.removeHandler(handler)
+
+
+def _page_texts(reader: PdfReader) -> Iterator[str]:
+    for page in reader.pages:
+        with _watching_for_skipped_forms() as skipped:
+            text = page.extract_text()
+        if skipped.seen:
+            raise DocumentRefused("not all of its text can be read")
+        yield text
+
+
+def extract_pdf(data: bytes) -> PdfText:
+    """read_pdf's work, in this process and with no limit on time or memory.
+
+    Only for files we made ourselves. Anything uploaded goes through read_pdf.
+    """
+    found: list[str] = []
+    length = 0
     try:
         reader = PdfReader(BytesIO(data))
         if reader.is_encrypted:
@@ -80,17 +135,23 @@ def read_pdf(data: bytes) -> PdfText:
         pages = len(reader.pages)
         if pages > MAX_PAGES:
             raise DocumentRefused(f"the PDF has more than {MAX_PAGES} pages")
-        parts = [
-            *_metadata_lines(reader),
-            *(page.extract_text() for page in reader.pages),
-            *_descriptions(reader),
-        ]
+        parts = chain(
+            _metadata_lines(reader), _page_texts(reader), _descriptions(reader)
+        )
+        for part in parts:
+            if not part:
+                continue
+            # Counted as they arrive: one string can be repeated without end.
+            length += len(part) + bool(found)
+            if length > MAX_RESULT_CHARS:
+                raise DocumentRefused("the PDF has too much text")
+            found.append(part)
     except DocumentRefused:
         raise
     except Exception as exc:  # pypdf raises many types on a broken file
-        raise DocumentRefused("not a readable PDF") from exc
+        raise DocumentRefused(_UNREADABLE) from exc
 
-    text = "\n".join(part for part in parts if part)
+    text = "\n".join(found)
     try:
         text.encode("utf-8")
     except UnicodeEncodeError:
@@ -102,6 +163,34 @@ def read_pdf(data: bytes) -> PdfText:
     return PdfText(text=text, pages=pages)
 
 
+def read_pdf(data: bytes) -> PdfText:
+    """The file's metadata, page text and image descriptions, in that order.
+
+    Safe to call from a worker thread. The child is killed after TIME_LIMIT_S.
+    """
+    if len(data) > MAX_BYTES:
+        raise DocumentRefused("the PDF is larger than 2 MB")
+    try:
+        # run() kills the child and waits for it before raising.
+        child = subprocess.run(
+            [sys.executable, *_CHILD_ARGS],
+            input=data,
+            check=False,  # a child that failed gave no answer, seen below
+            capture_output=True,
+            timeout=TIME_LIMIT_S,
+            env={k: os.environ[k] for k in _CHILD_ENV if k in os.environ},
+        )
+    except subprocess.TimeoutExpired:
+        raise DocumentRefused("the PDF takes too long to read") from None
+    try:
+        answer = json.loads(child.stdout)
+        if "refused" in answer:
+            raise DocumentRefused(answer["refused"])
+        return PdfText(text=answer["text"], pages=answer["pages"])
+    except (ValueError, KeyError, TypeError):  # it died before answering
+        raise DocumentRefused(_UNREADABLE) from None
+
+
 def result_chars(*, document_id: str, claim_id: str, file_name: str, text: str) -> int:
     """How long the read_document result is, as the agent's toolkit sees it."""
     result = {
@@ -111,3 +200,27 @@ def result_chars(*, document_id: str, claim_id: str, file_name: str, text: str) 
         "text": text,
     }
     return len(json.dumps(result, indent=2, ensure_ascii=False))
+
+
+def _limit_memory() -> None:
+    """Cap this process, where the system allows it. Linux does; Windows can't."""
+    try:
+        import resource
+
+        resource.setrlimit(resource.RLIMIT_AS, (MEMORY_LIMIT_BYTES,) * 2)
+    except (ImportError, OSError, ValueError):
+        pass
+
+
+def _main() -> None:
+    """The child: a PDF on stdin, one line of JSON on stdout."""
+    _limit_memory()
+    try:
+        answer = asdict(extract_pdf(sys.stdin.buffer.read()))
+    except DocumentRefused as exc:
+        answer = {"refused": str(exc)}
+    print(json.dumps(answer))  # ASCII only, so any character survives the trip
+
+
+if __name__ == "__main__":
+    _main()
