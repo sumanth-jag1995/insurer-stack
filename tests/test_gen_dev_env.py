@@ -2,6 +2,7 @@ import json
 from pathlib import Path
 
 import pytest
+from mock_enterprise.auth import SCOPES
 
 from scripts.gen_dev_env import generate_env, load_extra_clients, render_realm
 
@@ -94,12 +95,72 @@ def test_policy_servicing_login_is_exact_and_dev_tester_can_call_it():
         m["config"]["included.custom.audience"]
         for m in clients["dev-tester"]["protocolMappers"]
     }
-    assert audiences == {"core-read", "core-write", "comms", "policy-servicing"}
+    assert audiences == {
+        "core-read",
+        "core-write",
+        "comms",
+        "policy-servicing",
+        "claims-processing",
+    }
     scopes = {s["name"]: s for s in realm["clientScopes"]}
     assert scopes["policies:write"] == {
         **scopes["members:write"],
         "name": "policies:write",
     }
+
+
+def test_claims_processing_and_document_portal_logins_are_exact():
+    realm = json.loads(TEMPLATE.read_text())
+    clients = {c["clientId"]: c for c in realm["clients"]}
+    like = clients["policy-servicing"]
+    for client_id, secret, scopes in (
+        (
+            "claims-processing",
+            "${CLAIMS_PROCESSING_CLIENT_SECRET}",
+            ["documents:read", "payments:write", "comms:write"],
+        ),
+        (
+            "document-portal",
+            "${DOCUMENT_PORTAL_CLIENT_SECRET}",
+            ["documents:write", "documents:original"],
+        ),
+    ):
+        # Equal to a login with no mappers of its own, so no tool server's audience.
+        assert clients[client_id] == {
+            **like,
+            "clientId": client_id,
+            "name": client_id,
+            "secret": secret,
+            "defaultClientScopes": scopes,
+        }
+
+
+def test_every_scope_the_insurer_checks_gives_its_audience_and_no_other():
+    scopes = {s["name"]: s for s in json.loads(TEMPLATE.read_text())["clientScopes"]}
+    assert set(scopes) == set(SCOPES)
+    like = scopes["members:write"]
+    assert [
+        m["config"]["included.custom.audience"] for m in like["protocolMappers"]
+    ] == ["mock-enterprise"]
+    for name, scope in scopes.items():
+        assert scope == {**like, "name": name}
+
+
+def test_add_missing_gives_a_v0_2_env_the_two_new_logins(tmp_path):
+    out = tmp_path / ".env"
+    before = (
+        "# local\nPOSTGRES_PASSWORD=keep-1\nKEYCLOAK_ADMIN_PASSWORD=keep-2\n"
+        "CORE_READ_CLIENT_SECRET=keep-3\nCORE_WRITE_CLIENT_SECRET=keep-4\n"
+        "COMMS_CLIENT_SECRET=keep-5\nPOLICY_SERVICING_CLIENT_SECRET=keep-6\n"
+        "STACK_ADMIN_TOKEN=keep-7\nSTACK_READER_PASSWORD=keep-8\n"
+        "DEV_TESTER_CLIENT_SECRET=keep-9\nMINE=keep-10\n"
+    )
+    out.write_text(before)
+    env = generate_env(ROOT / ".env.example", out, add_missing=True)
+    added = ("CLAIMS_PROCESSING_CLIENT_SECRET", "DOCUMENT_PORTAL_CLIENT_SECRET")
+    assert out.read_text() == before + "".join(f"{k}={env[k]}\n" for k in added)
+    assert env[added[0]] != env[added[1]]
+    assert all(len(env[k]) >= 32 for k in added)
 
 
 def test_generate_env_add_missing_keeps_existing_and_appends_new(tmp_path):
@@ -336,6 +397,8 @@ def test_base_realm_and_env_hold_only_stack_entries():
         "core-write",
         "comms",
         "policy-servicing",
+        "claims-processing",
+        "document-portal",
         "dev-tester",
     }
     keys = [x.split("=")[0] for x in (ROOT / ".env.example").read_text().split()]
@@ -346,6 +409,8 @@ def test_base_realm_and_env_hold_only_stack_entries():
         "CORE_WRITE_CLIENT_SECRET",
         "COMMS_CLIENT_SECRET",
         "POLICY_SERVICING_CLIENT_SECRET",
+        "CLAIMS_PROCESSING_CLIENT_SECRET",
+        "DOCUMENT_PORTAL_CLIENT_SECRET",
         "STACK_ADMIN_TOKEN",
         "STACK_READER_PASSWORD",
         "DEV_TESTER_CLIENT_SECRET",
