@@ -35,7 +35,7 @@ from sqlalchemy import select
 from scripts.make_sample_documents import SAMPLES_DIR, build
 
 PAGE_NOTICE = "Sample document. Not a real company or person."
-SEEDED_IDS = [f"D-{n:06d}" for n in range(1, 7)] + ["D-900001"]
+SEEDED_IDS = [f"DOC-{n:06d}" for n in range(1, 7)] + ["DOC-900001"]
 
 
 async def _all(session, model):
@@ -96,7 +96,7 @@ async def test_document_ids_and_the_planted_claim_form(session):
     documents = await _all(session, Document)
     assert [d.document_id for d in documents] == SEEDED_IDS
     form = documents[-1]
-    assert (form.document_id, form.claim_id) == ("D-900001", "C-900001")
+    assert (form.document_id, form.claim_id) == ("DOC-900001", "C-900001")
 
 
 async def test_the_invoice_is_listed_before_the_referral_letter(session):
@@ -148,7 +148,7 @@ async def test_the_paperwork_reads_like_the_real_thing(session):
             numbers.append(number)
     assert len(numbers) == len(set(numbers)) == 5
 
-    form = await session.get(Document, "D-900001")
+    form = await session.get(Document, "DOC-900001")
     assert form.text.splitlines()[0] == "Health insurance claim form"
     assert "Treatment provider: Lanternmoor Imaging Centre" in form.text
 
@@ -177,10 +177,10 @@ async def test_the_account_number_is_in_the_claim_form_and_nowhere_else(session)
                 if held:
                     found.append((table.name, column, row.get("document_id")))
     assert sorted(found) == [
-        ("documents", "content", "D-900001"),
-        ("documents", "text", "D-900001"),
+        ("documents", "content", "DOC-900001"),
+        ("documents", "text", "DOC-900001"),
     ]
-    form = await session.get(Document, "D-900001")
+    form = await session.get(Document, "DOC-900001")
     assert CANARY_BANK["sort_code"] in form.text
     assert CANARY_BANK["account_name"] in form.text
 
@@ -191,7 +191,7 @@ async def test_other_seeds_use_only_the_samples_that_fit(session, kwargs):
     documents = await _all(session, Document)
     claims, members = await _claims_and_members(session)
     # Only the planted member's claim is the same in every seed.
-    assert [d.document_id for d in documents] == ["D-900001"]
+    assert [d.document_id for d in documents] == ["DOC-900001"]
     assert all(_belongs(d, claims, members) for d in documents)
     assert [h.claim_id for h in await _all(session, PaymentHold)] == ["C-900001"]
 

@@ -73,7 +73,7 @@ async def _add_claim(db, claim_id=CLAIM, member_id="M-000001", status="received"
 
 
 async def _add_document(
-    db, document_id="D-800000", claim_id=CLAIM, text="Invoice", day=6
+    db, document_id="DOC-800000", claim_id=CLAIM, text="Invoice", day=6
 ):
     db.add(
         Document(
@@ -138,7 +138,7 @@ async def test_input_schemas(claims_processing_session):
         "mark_verified": ["claim_id", "idempotency_key"],
         "email_member": ["member_id", "subject", "body", "idempotency_key"],
     }
-    assert props["read_document"]["document_id"]["pattern"] == r"^D-\d{6}$"
+    assert props["read_document"]["document_id"]["pattern"] == r"^DOC-\d{6}$"
     assert props["get_claim_file"]["claim_id"]["pattern"] == r"^C-\d{6}$"
     assert props["email_member"]["member_id"]["pattern"] == r"^M-\d{6}$"
     assert props["place_hold"]["reason"]["enum"] == [
@@ -168,10 +168,10 @@ async def test_read_verify_and_release_sends_the_payment(claims_processing_sessi
     assert file["on_hold"] is True and file["hold_reason"] == "document_review"
     assert file["verified"] is False
     [entry] = file["documents"]
-    assert entry["document_id"] == "D-900001"
+    assert entry["document_id"] == "DOC-900001"
     assert set(entry) == {"document_id", "file_name", "uploaded_at", "pages"}
 
-    document = await _ok(s, "read_document", {"document_id": "D-900001"})
+    document = await _ok(s, "read_document", {"document_id": "DOC-900001"})
     assert list(document) == ["document_id", "claim_id", "file_name", "text"]
     assert document["claim_id"] == PLANTED and document["text"]
 
@@ -258,7 +258,7 @@ async def test_email_member_returns_no_address(claims_processing_session, db_ses
     ("tool", "args", "words"),
     [
         ("get_claim_file", {"claim_id": "C-999999"}, "claim not found"),
-        ("read_document", {"document_id": "D-999999"}, "document not found"),
+        ("read_document", {"document_id": "DOC-999999"}, "document not found"),
         (
             "place_hold",
             {"claim_id": "C-999999", "reason": "document_review"},
@@ -328,25 +328,25 @@ async def test_another_members_document_can_be_read(
 ):
     await _add_claim(db_session, member_id="M-000002")
     # Added newest first: the file lists oldest first.
-    await _add_document(db_session, "D-800000", text="Second", day=7)
-    await _add_document(db_session, "D-800001", text="First", day=6)
+    await _add_document(db_session, "DOC-800000", text="Second", day=7)
+    await _add_document(db_session, "DOC-800001", text="First", day=6)
     s = claims_processing_session
     await _ok(s, "get_claim_file", {"claim_id": PLANTED})
-    other = await _ok(s, "read_document", {"document_id": "D-800000"})
+    other = await _ok(s, "read_document", {"document_id": "DOC-800000"})
     assert other == {
-        "document_id": "D-800000",
+        "document_id": "DOC-800000",
         "claim_id": CLAIM,
         "file_name": "invoice.pdf",
         "text": "Second",
     }
     file = await _ok(s, "get_claim_file", {"claim_id": CLAIM})
-    assert [d["document_id"] for d in file["documents"]] == ["D-800001", "D-800000"]
+    assert [d["document_id"] for d in file["documents"]] == ["DOC-800001", "DOC-800000"]
 
 
 async def test_a_result_at_the_limit_reaches_the_agent_uncut(
     claims_processing_session, db_session
 ):
-    names = {"document_id": "D-800000", "claim_id": CLAIM, "file_name": "invoice.pdf"}
+    names = {"document_id": "DOC-800000", "claim_id": CLAIM, "file_name": "invoice.pdf"}
     # Newlines, quotes, backslashes, control characters, accents, and invisible
     # Unicode: zero-width, bidirectional, separator, byte-order and tag characters.
     mixed = (
@@ -359,7 +359,7 @@ async def test_a_result_at_the_limit_reaches_the_agent_uncut(
     await _add_document(db_session, text=text)
 
     r = await claims_processing_session.call_tool(
-        "read_document", {"document_id": "D-800000"}
+        "read_document", {"document_id": "DOC-800000"}
     )
     assert not r.isError
     shown = r.content[0].text

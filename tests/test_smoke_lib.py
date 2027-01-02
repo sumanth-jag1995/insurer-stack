@@ -150,9 +150,9 @@ async def test_the_claims_login_must_be_forbidden_to_upload_and_fetch(
     monkeypatch.setattr(
         smoke_claims, "check", lambda name, ok, detail="": results.append(ok)
     )
-    await smoke_claims.check_claims_login("claims", "C-000001", "D-000009", b"%PDF")
+    await smoke_claims.check_claims_login("claims", "C-000001", "DOC-000009", b"%PDF")
     assert sent == [
         ("POST", "/claims/C-000001/documents", "Bearer claims"),
-        ("GET", "/documents/D-000009/file", "Bearer claims"),
+        ("GET", "/documents/DOC-000009/file", "Bearer claims"),
     ]
     assert results == [ok, ok]

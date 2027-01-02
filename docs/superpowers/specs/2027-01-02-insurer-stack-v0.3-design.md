@@ -48,6 +48,7 @@ Doorman defends a claims agent that reads documents from people who want to mani
 ## 3. Uploads and originals
 
 - `POST /claims/{claim_id}/documents` takes one PDF and its file name, and returns the document's ID. `GET /documents/{document_id}/file` returns the original bytes unchanged.
+- Document IDs look like `DOC-000001`, because `D-000001` is already a dependant.
 - Both need a new login, `document-portal`, that no tool server or agent receives. It stands for the member's website and the insurer's own file checks. Doorman's harness and file-checking defences use it. [my call]
 - An upload is accepted for any existing claim, in any status.
 - **Refused, with nothing saved:** unknown claim; not a readable PDF; encrypted; over 2 MB; over 20 pages; a file name over 100 characters; text with a character the database can't store, such as NUL; or too much text. [my call]

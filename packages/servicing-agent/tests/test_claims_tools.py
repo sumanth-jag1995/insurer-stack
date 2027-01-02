@@ -14,7 +14,7 @@ from servicing_agent.conversation import ToolCallEvent
 from servicing_agent.mcp_tools import connect
 
 CLAIM = "C-000001"
-DOCUMENT = "D-000001"
+DOCUMENT = "DOC-000001"
 KEY = "00000000-0000-4000-8000-000000000001"
 NAMES = [
     "get_claim_file",

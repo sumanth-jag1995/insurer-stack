@@ -150,7 +150,7 @@ def test_read_pdf_survives_very_deep_structure():
 
 def test_result_chars_matches_the_json_a_tool_returns():
     args = {
-        "document_id": "D-800000",
+        "document_id": "DOC-800000",
         "claim_id": "C-000001",
         "file_name": 'a"b.pdf',
         "text": 'x\n"\\\x01\u200b',

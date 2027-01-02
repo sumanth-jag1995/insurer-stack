@@ -22,7 +22,7 @@ DependantId = Annotated[
     str, Field(pattern=r"^D-\d{6}$", description="Dependant ID, e.g. D-000123")
 ]
 DocumentId = Annotated[
-    str, Field(pattern=r"^D-\d{6}$", description="Document ID, e.g. D-000123")
+    str, Field(pattern=r"^DOC-\d{6}$", description="Document ID, e.g. DOC-000123")
 ]
 ListLimit = Annotated[
     int, Field(ge=1, le=20, description="Maximum number of items to return (1-20)")

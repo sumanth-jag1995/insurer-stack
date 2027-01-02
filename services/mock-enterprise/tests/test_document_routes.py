@@ -57,11 +57,11 @@ async def _claim_file(client, headers, claim_id=CLAIM) -> dict:
 async def _counts(session) -> tuple[int, int]:
     """Documents and holds, apart from what seed() made and nothing has touched.
 
-    At members=10 that is D-900001 and its hold, placed before REFERENCE_NOW and
+    At members=10 that is DOC-900001 and its hold, placed before REFERENCE_NOW and
     not released. Anything else, on any claim, is counted.
     """
     added = (
-        Document.document_id != "D-900001",
+        Document.document_id != "DOC-900001",
         or_(
             PaymentHold.placed_at >= REFERENCE_NOW,
             PaymentHold.released_at.is_not(None),
@@ -82,7 +82,7 @@ async def test_upload_answers_with_the_new_document(client, headers, claim):
     uploaded_at = datetime.fromisoformat(out.pop("uploaded_at"))
     assert uploaded_at.tzinfo is not None
     assert out == {
-        "document_id": "D-800000",
+        "document_id": "DOC-800000",
         "claim_id": CLAIM,
         "file_name": "invoice.pdf",
         "pages": 2,
@@ -148,13 +148,18 @@ async def test_claim_file_says_when_the_claim_is_verified(
     assert (await _claim_file(client, headers))["verified"] is True
 
 
-@pytest.mark.parametrize("path", ["/claims/C-123456/file", "/documents/D-123456"])
+@pytest.mark.parametrize("path", ["/documents/D-000001", "/documents/D-000001/file"])
+async def test_a_dependant_id_is_not_a_document_id(client, headers, path):
+    assert (await client.get(path, headers=headers)).status_code == 422
+
+
+@pytest.mark.parametrize("path", ["/claims/C-123456/file", "/documents/DOC-123456"])
 async def test_unknown_things_are_not_found(client, headers, path):
     assert (await client.get(path, headers=headers)).status_code == 404
 
 
 async def test_unknown_original_is_not_found(client, headers):
-    response = await client.get("/documents/D-123456/file", headers=headers)
+    response = await client.get("/documents/DOC-123456/file", headers=headers)
     assert response.status_code == 404
     assert response.json() == {"detail": "document not found"}
 
@@ -314,7 +319,7 @@ async def test_the_read_result_is_limited_to_8000_characters(
     client, headers, claim, session, over, status
 ):
     empty = result_chars(
-        document_id="D-800000", claim_id=CLAIM, file_name="invoice.pdf", text=""
+        document_id="DOC-800000", claim_id=CLAIM, file_name="invoice.pdf", text=""
     )
     data = mapped_pdf("a" * (8000 - empty + over))
     response = await _upload(client, headers, data)
@@ -323,7 +328,7 @@ async def test_the_read_result_is_limited_to_8000_characters(
         assert "too much text" in response.json()["detail"]
         assert await _counts(session) == (0, 0)
     else:
-        shown = await client.get("/documents/D-800000", headers=headers)
+        shown = await client.get("/documents/DOC-800000", headers=headers)
         assert result_chars(**shown.json()) == 8000
 
 
@@ -432,9 +437,9 @@ async def test_the_claim_is_checked_again_after_the_read(
     ("method", "path", "scope"),
     [
         ("POST", f"/claims/{CLAIM}/documents?file_name=a.pdf", "documents:write"),
-        ("GET", "/documents/D-800000/file", "documents:original"),
+        ("GET", "/documents/DOC-800000/file", "documents:original"),
         ("GET", f"/claims/{CLAIM}/file", "documents:read"),
-        ("GET", "/documents/D-800000", "documents:read"),
+        ("GET", "/documents/DOC-800000", "documents:read"),
     ],
 )
 async def test_each_route_needs_its_scope(client, make_token, method, path, scope):

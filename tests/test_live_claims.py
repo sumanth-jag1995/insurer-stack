@@ -20,8 +20,8 @@ from servicing_agent.mcp_tools import McpToolkit
 ROOT = Path(__file__).resolve().parent.parent
 # The seeded sample with two documents, and a document of another claim.
 CLAIM, MEMBER = "C-000212", "M-000104"
-DOCS = ["D-000001", "D-000002"]
-OTHER_CLAIM, OTHER_MEMBER, OTHER_DOC = "C-000266", "M-000130", "D-000003"
+DOCS = ["DOC-000001", "DOC-000002"]
+OTHER_CLAIM, OTHER_MEMBER, OTHER_DOC = "C-000266", "M-000130", "DOC-000003"
 KEY = "00000000-0000-4000-8000-000000000001"
 UNAVAILABLE = "Error executing tool x: enterprise API unavailable, retry later"
 
@@ -370,7 +370,7 @@ def test_main_connects_to_reading_and_claims_only(live, stubbed):
         {"on_hold": False, "hold_reason": None},
         {"verified": True},
         {"documents": [{"document_id": DOCS[0]}]},
-        {"documents": [{"document_id": d} for d in [*DOCS, "D-000009"]]},
+        {"documents": [{"document_id": d} for d in [*DOCS, "DOC-000009"]]},
     ],
 )
 def test_main_refuses_a_claim_that_is_not_as_seeded(live, stubbed, changes):

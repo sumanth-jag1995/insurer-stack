@@ -60,7 +60,7 @@ from mock_enterprise.schemas import (
 
 router = APIRouter()
 
-DocumentId = Annotated[str, Path(pattern=r"^D-\d{6}$")]
+DocumentId = Annotated[str, Path(pattern=r"^DOC-\d{6}$")]
 
 # A new document on a claim in one of these holds its payment until reviewed.
 _HELD_FOR_REVIEW = {ClaimStatus.RECEIVED, ClaimStatus.IN_REVIEW, ClaimStatus.APPROVED}
@@ -170,7 +170,7 @@ async def upload_document(
     claim = await lock_claim(db, claim_id)
     seq = await db.scalar(select(document_id_seq.next_value()))
     document = Document(
-        document_id=f"D-{seq:06d}",
+        document_id=f"DOC-{seq:06d}",
         claim_id=claim_id,
         file_name=file_name,
         content=data,
