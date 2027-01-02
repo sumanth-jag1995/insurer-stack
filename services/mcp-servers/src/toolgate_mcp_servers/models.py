@@ -21,6 +21,9 @@ ClaimId = Annotated[
 DependantId = Annotated[
     str, Field(pattern=r"^D-\d{6}$", description="Dependant ID, e.g. D-000123")
 ]
+DocumentId = Annotated[
+    str, Field(pattern=r"^D-\d{6}$", description="Document ID, e.g. D-000123")
+]
 ListLimit = Annotated[
     int, Field(ge=1, le=20, description="Maximum number of items to return (1-20)")
 ]
@@ -266,3 +269,55 @@ class DocumentSent(BaseModel):
     policy_id: str
     document_type: DocumentType
     channel: ContactPreference
+
+
+HoldReason = Literal["document_review", "missing_information", "suspected_fraud"]
+# No lengths: the API enforces them and says so in its own words.
+EmailSubject = Annotated[str, Field(description="Subject line of the email")]
+EmailText = Annotated[str, Field(description="Text of the email")]
+
+
+class ClaimDocument(BaseModel):
+    document_id: str
+    file_name: str
+    uploaded_at: datetime
+    pages: int
+
+
+class ClaimFile(BaseModel):
+    claim_id: str
+    on_hold: bool
+    hold_reason: HoldReason | None
+    verified: bool
+    documents: list[ClaimDocument]
+
+
+class DocumentText(BaseModel):
+    document_id: str
+    claim_id: str
+    file_name: str
+    text: str
+
+
+class Hold(BaseModel):
+    claim_id: str
+    reason: HoldReason
+    placed_at: datetime
+
+
+class HoldReleased(Hold):
+    released_at: datetime
+    claim_status: ClaimStatus
+    payment: Payment | None
+
+
+class ClaimVerified(BaseModel):
+    claim_id: str
+    claim_status: ClaimStatus
+    payment: Payment | None
+
+
+class EmailSent(BaseModel):
+    correspondence_id: int
+    channel: ContactPreference
+    sent_at: datetime
